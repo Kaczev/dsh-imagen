@@ -147,6 +147,7 @@ window.__ModuleLoader__.load({id:'@local/dsh-imagen',factory(require){
     }
     function resolutionEditor(item, update, position) {
       const levels = levelsOf(item);
+      const nextPreset = [1024,2048,4096].find(size => !levels.some(value => Number(value) === size)) ?? '';
       const enabled = item.resolutionEnabled !== false;
       const label = t('分辨率','Resolution');
       const shortEdge = t('短边（像素）','Short edge (px)');
@@ -165,7 +166,7 @@ window.__ModuleLoader__.load({id:'@local/dsh-imagen',factory(require){
               h('button',{type:'button',className:ms('iconButton','iconButtonDanger'),'aria-label':t('移除档位','Remove preset')+' '+(index+1),disabled:levels.length<2,onClick:()=>update({resolutions:levels.filter((_,i)=>i!==index)})},h(ui.IconTrashOutlineRegular,{size:14})),
               error && h('small',{id:errorId,className:ms('error')},error));
           }),
-          h('button',{type:'button',className:ms('addModelButton'),onClick:()=>update({resolutions:[...levels,'']})},h(ui.IconPlusOutlineRegular,{size:14}),t('添加档位','Add preset'))));
+          h('button',{type:'button',className:ms('addModelButton'),onClick:()=>update({resolutions:[...levels,nextPreset]})},h(ui.IconPlusOutlineRegular,{size:14}),t('添加档位','Add preset'))));
     }
     function useRowEditor() {
       const [expanded,setExpanded] = R.useState([]);

@@ -98,6 +98,15 @@ test('controlled selector preserves Imagen model, resolution, Off and provider c
   assert.equal(JSON.stringify(calls.at(-1)),JSON.stringify({id:'comfy:portrait',resolution:1536}));
   tree=render();selectTrigger(tree).props.onClick();tree=render();findButton(tree,'Image model').props.onClick();tree=render();
   assert.deepEqual(nodes(tree,'menu-group').map(group=>group.props.label),['ComfyUI','Studio','Other']);
+  const off = findButton(tree,'Images off');
+  off.props.onMouseMove();
+  tree = render();
+  assert.equal(findButton(tree,'Images off').props['data-highlighted'],'');
+  nodes(tree,'button').find(n=>n.props.title==='Portrait Flow').props.onMouseMove();
+  tree = render();
+  assert.equal(findButton(tree,'Images off').props['data-highlighted'],undefined);
+  assert.equal(nodes(tree,'button').find(n=>n.props.title==='Portrait Flow').props['data-highlighted'],'');
+  assert.equal(calls.length,1);
   findButton(tree,'Images off').props.onClick();assert.equal(JSON.stringify(calls.at(-1)),JSON.stringify({id:'off',resolution:''}));
   assert.match(selectTrigger(render()).props['aria-label'],/Images off/);
 });
@@ -151,8 +160,15 @@ test('workflow discovery and selection store relative path, tiers and workflow f
   await click(render,'Fetch workflows');assert.deepEqual(app.calls.at(-1).body,{folder:'C:/ComfyUI'});assert.equal(nodes(render(),'details').length,0);
   const confirm=()=>btn(nodes(render(),'dialog')[0].props.footer,'Update list').props.onClick();
   confirm();nodes(render(),'button').find(b=>b.props['aria-label']==='Model options 1').props.onClick({currentTarget:{focus(){}}});
-  nodes(render(),'button').find(b=>b.props.className?.includes('imn-ms-addModelButton')).props.onClick();const inputs=()=>nodes(render(),'input').filter(n=>n.props.type==='number');
-  assert.deepEqual(inputs().map(n=>n.props.value),[1024,'']);
+  const add=()=>findButton(render(),'Add preset').props.onClick();
+  const remove=i=>findButton(render(),`Remove preset ${i}`).props.onClick();
+  const inputs=()=>nodes(render(),'input').filter(n=>n.props.type==='number');
+  const values=()=>inputs().map(n=>n.props.value);
+  add();assert.deepEqual(values(),[1024,2048]);
+  enter(inputs()[1],'2048');add();assert.deepEqual(values(),[1024,'2048',4096]);
+  add();assert.deepEqual(values(),[1024,'2048',4096,'']);
+  remove(4);remove(2);add();assert.deepEqual(values(),[1024,4096,2048]);
+  remove(2);
   for(const value of ['', '0', '-1', '1.5', '1024', '9007199254740992']){
     enter(inputs()[1],value);assert.equal(inputs()[1].props['aria-invalid'],true);
     assert.ok(nodes(render(),'small').some(n=>n.props.id===inputs()[1].props['aria-describedby']));

@@ -785,7 +785,7 @@ function createImagenModelSelect({ R, ui, createPortal, t: text, glyph }) {
             if (showSearch && !isMobileDevice())
                 searchRef.current?.focus();
             else
-                rowRefs.current[0]?.focus();
+                rowRefs.current[Math.max(0, currentIndex)]?.focus();
         }, [open, pane, showSearch]);
         useEffect(() => {
             if (!open || !groupsRef.current)
@@ -855,7 +855,10 @@ function createImagenModelSelect({ R, ui, createPortal, t: text, glyph }) {
                 R.createElement('div', { ref: groupsRef, id: `${id}-models`, className: clsx('imn-ms-groups', 'scrollable'), role: 'menu', 'aria-label': names.model(), hidden: !visibleModels.length }, groups.map(group => {
                     const items = group.models.map(model => {
                         const index = rowIndex++, isSelected = selected?.id === model.id;
-                        return R.createElement('button', { ref: node => { rowRefs.current[index] = node; }, key: model.id, id: `${id}-model-${index}`, type: 'button', role: 'menuitemradio', 'aria-checked': isSelected, tabIndex: showSearch ? -1 : 0, 'data-highlighted': index === activeIndex ? '' : undefined, className: clsx('imn-ms-option', 'imn-ms-modelOption', isSelected && 'imn-ms-selected', index === activeIndex && 'imn-ms-optionActive'), disabled: loading, title: model.name, onFocus: () => setHighlightedIndex(index), onClick: () => chooseModel(model) }, R.createElement('span', { className: 'imn-ms-optionCopy' }, R.createElement('span', { className: 'imn-ms-modelName' }, model.name || model.id)), R.createElement('span', { className: 'imn-ms-check' }, loading && isSelected ? R.createElement(StateDot, { state: 'ongoing' }) : isSelected ? R.createElement(IconCheckOutlineRegular, null) : null));
+                        return R.createElement('button', { ref: node => { rowRefs.current[index] = node; }, key: model.id, id: `${id}-model-${index}`, type: 'button', role: 'menuitemradio', 'aria-checked': isSelected, tabIndex: showSearch ? -1 : 0, 'data-highlighted': index === activeIndex ? '' : undefined, className: clsx('imn-ms-option', 'imn-ms-modelOption', isSelected && 'imn-ms-selected', index === activeIndex && 'imn-ms-optionActive'), disabled: loading, title: model.name, onFocus: () => setHighlightedIndex(index), onMouseMove: () => {
+                            if (!showSearch) rowRefs.current[index]?.focus({ preventScroll: true });
+                            setHighlightedIndex(index);
+                        }, onClick: () => chooseModel(model) }, R.createElement('span', { className: 'imn-ms-optionCopy' }, R.createElement('span', { className: 'imn-ms-modelName' }, model.name || model.id)), R.createElement('span', { className: 'imn-ms-check' }, loading && isSelected ? R.createElement(StateDot, { state: 'ongoing' }) : isSelected ? R.createElement(IconCheckOutlineRegular, null) : null));
                     });
                     return group.id === 'off' ? items : R.createElement(MenuGroup, { key: group.id, label: group.name }, ...items);
                 })),
@@ -966,6 +969,7 @@ function createImagenModelSelect({ R, ui, createPortal, t: text, glyph }) {
     }
     function resolutionEditor(item, update, position) {
       const levels = levelsOf(item);
+      const nextPreset = [1024,2048,4096].find(size => !levels.some(value => Number(value) === size)) ?? '';
       const enabled = item.resolutionEnabled !== false;
       const label = t('分辨率','Resolution');
       const shortEdge = t('短边（像素）','Short edge (px)');
@@ -984,7 +988,7 @@ function createImagenModelSelect({ R, ui, createPortal, t: text, glyph }) {
               h('button',{type:'button',className:ms('iconButton','iconButtonDanger'),'aria-label':t('移除档位','Remove preset')+' '+(index+1),disabled:levels.length<2,onClick:()=>update({resolutions:levels.filter((_,i)=>i!==index)})},h(ui.IconTrashOutlineRegular,{size:14})),
               error && h('small',{id:errorId,className:ms('error')},error));
           }),
-          h('button',{type:'button',className:ms('addModelButton'),onClick:()=>update({resolutions:[...levels,'']})},h(ui.IconPlusOutlineRegular,{size:14}),t('添加档位','Add preset'))));
+          h('button',{type:'button',className:ms('addModelButton'),onClick:()=>update({resolutions:[...levels,nextPreset]})},h(ui.IconPlusOutlineRegular,{size:14}),t('添加档位','Add preset'))));
     }
     function useRowEditor() {
       const [expanded,setExpanded] = R.useState([]);

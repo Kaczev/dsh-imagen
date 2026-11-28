@@ -172,7 +172,7 @@ function createImagenModelSelect({ R, ui, createPortal, t: text, glyph }) {
             if (showSearch && !isMobileDevice())
                 searchRef.current?.focus();
             else
-                rowRefs.current[0]?.focus();
+                rowRefs.current[Math.max(0, currentIndex)]?.focus();
         }, [open, pane, showSearch]);
         useEffect(() => {
             if (!open || !groupsRef.current)
@@ -242,7 +242,10 @@ function createImagenModelSelect({ R, ui, createPortal, t: text, glyph }) {
                 R.createElement('div', { ref: groupsRef, id: `${id}-models`, className: clsx('imn-ms-groups', 'scrollable'), role: 'menu', 'aria-label': names.model(), hidden: !visibleModels.length }, groups.map(group => {
                     const items = group.models.map(model => {
                         const index = rowIndex++, isSelected = selected?.id === model.id;
-                        return R.createElement('button', { ref: node => { rowRefs.current[index] = node; }, key: model.id, id: `${id}-model-${index}`, type: 'button', role: 'menuitemradio', 'aria-checked': isSelected, tabIndex: showSearch ? -1 : 0, 'data-highlighted': index === activeIndex ? '' : undefined, className: clsx('imn-ms-option', 'imn-ms-modelOption', isSelected && 'imn-ms-selected', index === activeIndex && 'imn-ms-optionActive'), disabled: loading, title: model.name, onFocus: () => setHighlightedIndex(index), onClick: () => chooseModel(model) }, R.createElement('span', { className: 'imn-ms-optionCopy' }, R.createElement('span', { className: 'imn-ms-modelName' }, model.name || model.id)), R.createElement('span', { className: 'imn-ms-check' }, loading && isSelected ? R.createElement(StateDot, { state: 'ongoing' }) : isSelected ? R.createElement(IconCheckOutlineRegular, null) : null));
+                        return R.createElement('button', { ref: node => { rowRefs.current[index] = node; }, key: model.id, id: `${id}-model-${index}`, type: 'button', role: 'menuitemradio', 'aria-checked': isSelected, tabIndex: showSearch ? -1 : 0, 'data-highlighted': index === activeIndex ? '' : undefined, className: clsx('imn-ms-option', 'imn-ms-modelOption', isSelected && 'imn-ms-selected', index === activeIndex && 'imn-ms-optionActive'), disabled: loading, title: model.name, onFocus: () => setHighlightedIndex(index), onMouseMove: () => {
+                            if (!showSearch) rowRefs.current[index]?.focus({ preventScroll: true });
+                            setHighlightedIndex(index);
+                        }, onClick: () => chooseModel(model) }, R.createElement('span', { className: 'imn-ms-optionCopy' }, R.createElement('span', { className: 'imn-ms-modelName' }, model.name || model.id)), R.createElement('span', { className: 'imn-ms-check' }, loading && isSelected ? R.createElement(StateDot, { state: 'ongoing' }) : isSelected ? R.createElement(IconCheckOutlineRegular, null) : null));
                     });
                     return group.id === 'off' ? items : R.createElement(MenuGroup, { key: group.id, label: group.name }, ...items);
                 })),
