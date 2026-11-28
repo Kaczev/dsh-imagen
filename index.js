@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { Config, validateConfig } from './host/config.mjs';
 import { installApi } from './host/api.mjs';
 import { installTools } from './host/tools.mjs';
+import { workflowHasActiveTrigger } from './host/workflows.mjs';
 import { generate } from './providers/generate.mjs';
 
 export { Config };
@@ -30,6 +31,7 @@ export function apply(ctx, rawConfig) {
   const api = installApi(ctx, config, updateKrea);
   const tools = installTools(ctx, {
     getSelection: api.state.getSelection,
+    workflowHasActiveTrigger,
     generate: async (selection, args, options) => {
       const apiKey = selection.connectionId ? await api.state.getApiKey(selection.connectionId, selection.url) : undefined;
       return generate({ ...selection, apiKey }, args, options, ctx.attachments);

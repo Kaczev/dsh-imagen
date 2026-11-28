@@ -4,6 +4,7 @@
 - [Configuration](host/config.mjs) manages credentials and session selections.
 - [Tools](host/tools.mjs) controls skill-based access, task ownership and image delivery.
 - [Saved workflow discovery](host/workflows.mjs) locates named ComfyUI canvas files under the chosen folder.
+- [LoRA trigger detection](providers/lora.mjs) locates the active public trigger widget in saved ComfyUI canvases.
 - [Canvas compiler](providers/canvas.mjs) resolves subgraphs, positive prompts and resolution controls from installed node definitions.
 - [Provider adapters](providers/generate.mjs) submit OpenAI-compatible requests and ComfyUI jobs.
 - [Client bundle](client/index.js) is the generated browser entry; edit [its plugin source](client/plugin.js).

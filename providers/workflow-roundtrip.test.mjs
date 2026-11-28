@@ -41,6 +41,9 @@ test('a normal canvas can be discovered and submitted with a one-call resolution
   }
   assert.deepEqual(submissions.map(g=>[g[1].inputs.width,g[1].inputs.height]),[[1120,640],[768,1152]]);
   assert.equal(submissions[0][1].inputs.prompt,'portrait');
+  await assert.rejects(generate(selected,{prompt:'portrait',count:1,lora_trigger_word:'sample'},
+    {signal:AbortSignal.timeout(4000)},{saveImages:async x=>x}), /no longer exposes an active LoRA trigger/);
+  assert.equal(submissions.length,2);
   assert.deepEqual(await loadWorkflowCanvas(folder,'Portrait.json'),canvas);
 
   const labels = ['1:1 (Square)', '2:3 (Portrait)'];

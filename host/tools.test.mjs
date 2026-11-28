@@ -12,13 +12,13 @@ registerHooks({resolve(spec,ctx,next){try{return next(spec,ctx);}catch(e){if(!(s
 const {installTools}=await import('./tools.mjs');
 const ref={attachmentId:'test',mediaType:'image/png',bytes:8,width:1,height:1};
 const skill={name:'imagen',content:'instructions',resourceBase:{kind:'directory',path:'/skills/imagen'}};
-function fixture({background=false,vision=true,waitMs=1000}={}) {
+function fixture({background=false,vision=true,waitMs=1000,workflowHasActiveTrigger}={}) {
   const definitions=new Map(),events=new Map(),calls=[],notices=[];
   let complete,fail;
   const s={id:'api',name:'image',supportsImages:true,resolutions:[1024],ratios:['1:1'],resolution:1024,background};
   const agent={id:'session',status:'idle',session:{id:'session',deriveMessages:()=>[{role:'user',source:{kind:'user'},content:[{type:'image',attachment:ref}]}]},model:{current:()=>({provider:'test',model:'chat'})},followup:m=>notices.push(m),inject:m=>notices.push(m),ctx:{tools:{register(d,o){definitions.set(d.name,{d,o});return ()=>definitions.delete(d.name);}}}};
   const ctx={on(e,f){events.set(e,f);return ()=>events.delete(e);},agents:{get:id=>id==='session'?agent:undefined},get:()=>({resolveModelInfo:async()=>({inputModalities:vision?['image']:['text']})})};
-  const api=installTools(ctx,{skills:{imagen:skill},getSelection:()=>s.id==='off'?undefined:s,waitMs,generate:(selection,args,opts)=>new Promise((res,rej)=>{calls.push({selection,args,opts});complete=res;fail=rej;opts.signal.addEventListener('abort',()=>rej(Error('cancelled')));})});
+  const api=installTools(ctx,{skills:{imagen:skill},workflowHasActiveTrigger,getSelection:()=>s.id==='off'?undefined:s,waitMs,generate:(selection,args,opts)=>new Promise((res,rej)=>{calls.push({selection,args,opts});complete=res;fail=rej;opts.signal.addEventListener('abort',()=>rej(Error('cancelled')));})});
   function claim(){events.get('agent/inbox/claimed')({agent,message:{source:{kind:'user'}}});}
   function load(value={...skill,provider:'runtime'}){events.get('tools/result')({name:'skill',arguments:{name:'imagen'},agent},{isError:false,value});}
   function run(){const c=new AbortController();return {c,p:definitions.get('imagen_generate').d.execute({prompt:'test'}, {agent,signal:c.signal})};}
@@ -62,6 +62,44 @@ test('menu selection is the advertised default and a single-call override stays 
   assert.equal(f.calls[1].args.resolution, 1024);
   f.finish(); await p;
 });
+test('LoRA capability follows the claimed workflow on skill load and refreshes on later claims', async () => {
+  let enabled = false;
+  const checked = [];
+  const f = fixture({workflowHasActiveTrigger(selection) { checked.push(selection.id); return enabled; }});
+  Object.assign(f.s, {id:'comfy:a', kind:'comfy'});
+  f.claim();
+  Object.assign(f.s, {id:'api:b', kind:'api'});
+  enabled = true;
+  f.load();
+  const tool = () => f.definitions.get('imagen_generate').d;
+  const field = () => (tool().parameters.properties ?? tool().parameters).lora_trigger_word;
+  assert.equal(field().type, 'string');
+  assert.equal(field().description, 'Trigger word or phrase for the active LoRA.');
+  assert.deepEqual(checked, ['comfy:a']);
+  const request = args => tool().execute({prompt:'test', ...args}, {agent:f.agent,signal:new AbortController().signal});
+  for (const invalid of [null, 12, ['word']]) await assert.rejects(request({lora_trigger_word:invalid}), /string/i);
+  for (const args of [{}, {lora_trigger_word:'ink on paper'}, {lora_trigger_word:''}]) {
+    const result = request(args);
+    await flush();
+    const {selection,args:sent} = f.calls.at(-1);
+    assert.equal(selection.id,'comfy:a');
+    assert.equal(Object.hasOwn(sent,'lora_trigger_word'),Object.hasOwn(args,'lora_trigger_word'));
+    assert.equal(sent.lora_trigger_word,args.lora_trigger_word);
+    f.finish(); await result;
+  }
+  f.claim();
+  assert.equal(field(),undefined);
+  assert.deepEqual(checked,['comfy:a']);
+  await assert.rejects(request({lora_trigger_word:'api override'}), /Unsupported/);
+  Object.assign(f.s,{id:'comfy:a', kind:'comfy'});
+  enabled = false; f.claim();
+  assert.equal(field(),undefined);
+  await assert.rejects(request({lora_trigger_word:'disabled override'}), /Unsupported/);
+  enabled = true; f.claim();
+  assert.equal(field().type,'string');
+  assert.deepEqual(checked,['comfy:a','comfy:a','comfy:a']);
+});
+
 test('disabled capabilities omit the tool fields, reject overrides and keep the configured baseline', async () => {
   const f = fixture();
   Object.assign(f.s, {resolutionEnabled:false, supportsImages:false, resolution:2048, resolutions:[2048,4096]});

@@ -23,9 +23,10 @@ async function vision(ctx, agent, signal) {
   catch { return false; }
 }
 
-function parameters(s) {
+function parameters(s, activeTrigger) {
   return {
     prompt:{type:'string',required:true,description:'Image to create or changes to make.'},
+    ...(activeTrigger ? {lora_trigger_word:{type:'string',description:'Trigger word or phrase for the active LoRA.'}}:{}),
     ...(s.supportsImages ? {images:{type:'array',items:{type:'string'},description:'Input attachment IDs in reference order. Omit for generation without reference images.'}}:{}),
     ...(s.resolutionEnabled !== false && s.resolutions?.length ? {resolution:{type:'integer',default:s.resolution,description:'Target short edge in pixels, as a positive integer.'}}:{}),
     aspect_ratio:{type:'string',description:'Width-to-height ratio (W:H).'},
@@ -49,7 +50,7 @@ function inputs(agent, ids, store) {
 }
 
 /** Synchronous getSelection snapshots at human-input claim, before tool admission. */
-export function installTools(ctx,{getSelection,generate,skills,taskStore,getTaskStore,waitMs=180_000}) {
+export function installTools(ctx,{getSelection,workflowHasActiveTrigger,generate,skills,taskStore,getTaskStore,waitMs=180_000}) {
   const store=taskStore ?? getTaskStore?.() ?? createTaskStore();
   const owners=new Map(), active=new Set(), snapshots=new WeakMap(), running=new Map();
   const subscriptions=[];
@@ -86,19 +87,21 @@ export function installTools(ctx,{getSelection,generate,skills,taskStore,getTask
       if (!t) throw Error('Image task not found in this conversation.');
       return value(exec.agent,t,exec.signal);
     }});
-  const makeTool=(agent,s)=>defineTool({name:'imagen_generate',description:`Generate${s.supportsImages?' or edit':''} images with the selected model or workflow and return them to the conversation.`,parameters:parameters(s),output,presentResult,
+  const makeTool=(agent,s,fields)=>defineTool({name:'imagen_generate',description:`Generate${s.supportsImages?' or edit':''} images with the selected model or workflow and return them to the conversation.`,parameters:fields,output,presentResult,
     presentCall:args=>({card:'generic',title:'Generate images',rawInput:args.prompt}),
     async execute(args,exec) {
       if (exec.agent!==agent) throw Error('Wrong conversation.');
-      const fields=parameters(s);
       if (!args.prompt.trim() || Object.keys(args).some(k=>!Object.hasOwn(fields,k))) throw Error('Unsupported or empty image request.');
       if (Object.hasOwn(args, 'resolution') && (!Number.isSafeInteger(args.resolution) || args.resolution <= 0)) throw Error('Resolution must be a positive integer.');
       if (Object.hasOwn(args, 'aspect_ratio') && (typeof args.aspect_ratio !== 'string' || !/^[1-9]\d*:[1-9]\d*$/.test(args.aspect_ratio))) throw Error('Expected a positive W:H aspect ratio.');
+      const hasTrigger = Object.hasOwn(args, 'lora_trigger_word');
+      if (hasTrigger && typeof args.lora_trigger_word !== 'string') throw Error('LoRA trigger must be a string.');
       pixels(args.resolution ?? s.resolution, args.aspect_ratio);
       exec.signal.throwIfAborted();
       const sid=sessionId(agent), id=randomUUID(), controller=new AbortController();
       const images=s.supportsImages?inputs(agent,args.images,store):[];
       const spec={prompt:args.prompt,images,count:args.count??2,...(args.aspect_ratio?{aspect_ratio:args.aspect_ratio}:{}),resolution:args.resolution??s.resolution};
+      if (hasTrigger) spec.lora_trigger_word = args.lora_trigger_word;
       store.create(sid,{task_id:id,status:'running',model:s.name,prompt:args.prompt,count:spec.count,images:[]});
       running.set(id,{sid,controller});
       let detached=Boolean(s.background),timer;
@@ -128,7 +131,10 @@ export function installTools(ctx,{getSelection,generate,skills,taskStore,getTask
     const scope=agent.ctx.tools,s=snapshots.get(agent);
     const when=({agent:caller})=>caller===agent && active.has(agent);
     const off=[scope.register(taskTool,{when})]; owners.set(agent,off);
-    if (s) off.push(scope.register(makeTool(agent,s),{when}));
+    if (s) {
+      const activeTrigger = s.kind === 'comfy' && workflowHasActiveTrigger(s);
+      off.push(scope.register(makeTool(agent,s,parameters(s,activeTrigger)),{when}));
+    }
   }
   function unlock(agent) {
     if (!snapshots.has(agent)) capture(agent);

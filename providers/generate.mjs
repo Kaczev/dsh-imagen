@@ -75,8 +75,14 @@ export function bind(graph, slot, value) {
   if (!match || !Object.hasOwn(graph,match[1]) || !Object.hasOwn(graph[match[1]].inputs || {}, match[2])) throw Error(`Invalid workflow binding: ${slot}`);
   graph[match[1]].inputs[match[2]] = value;
 }
-async function importedGraph(s, base, signal) {
+async function importedGraph(s, base, signal, triggerWord) {
   const canvas = await loadWorkflowCanvas(s.workflowFolder, s.path);
+  if (triggerWord !== undefined) {
+    const { activeTrigger } = await import('./lora.mjs');
+    const trigger = activeTrigger(canvas);
+    if (!trigger) throw Error('The saved workflow no longer exposes an active LoRA trigger. Check the saved LoRA switch before retrying.');
+    trigger.apply(triggerWord);
+  }
   const subgraphs = canvas.definitions?.subgraphs || [];
   const virtual = new Set(['Reroute','PrimitiveNode','Note','MarkdownNote',...subgraphs.map(g => g.id)]);
   const types = [...new Set([canvas,...subgraphs].flatMap(g => g.nodes.map(node => node.type)).filter(type => !virtual.has(type)))];
@@ -91,7 +97,7 @@ async function importedGraph(s, base, signal) {
   return compileCanvas(canvas, objectInfo);
 }
 export async function prepareWorkflow(s, a, signal) {
-  const compiled = s.path ? await importedGraph(s, endpoint(s.url), signal) : {graph:structuredClone(s.graph), bindings:s.bindings};
+  const compiled = s.path ? await importedGraph(s, endpoint(s.url), signal, a.lora_trigger_word) : {graph:structuredClone(s.graph), bindings:s.bindings};
   const {graph, bindings} = compiled;
   bind(graph, bindings.prompt, a.prompt);
   const edge = a.resolution === undefined ? s.resolution ?? s.resolutions?.[0] : a.resolution;
