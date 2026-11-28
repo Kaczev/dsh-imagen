@@ -1,0 +1,13 @@
+# Imagen
+
+- [Host entry](index.js) registers the skills, providers and HTTP routes.
+- [Configuration](host/config.mjs) manages credentials and session selections.
+- [Tools](host/tools.mjs) controls skill-based access, task ownership and image delivery.
+- [Saved workflow discovery](host/workflows.mjs) locates named ComfyUI canvas files under the chosen folder.
+- [Canvas compiler](providers/canvas.mjs) resolves subgraphs, positive prompts and resolution controls from installed node definitions.
+- [Provider adapters](providers/generate.mjs) submit OpenAI-compatible requests and ComfyUI jobs.
+- [Client bundle](client/index.js) is the generated browser entry; edit [its plugin source](client/plugin.js).
+- [Composer model menu](client/model-select.js) and [settings styles](client/model-settings.css) adapt the licensed DSH rc.5 controls.
+- [Client build script](scripts/build-client.mjs) assembles the entry and synchronizes the preview.
+- [Imagen skill](skills/imagen/SKILL.md) contains the model-facing instructions.
+- [Plugin details](docs/DETAIL.md) describes configuration and use.

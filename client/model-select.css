@@ -1,0 +1,403 @@
+/* Adapted from deepseek-ai/deepseek-harness, dsh-v0.2.2-rc.5 (9c2670d3), packages/client/ui-model-selection/src/client/ModelSelect.tsx. MIT; see DEEPSEEK-LICENSE. */
+.imn-ms-root {
+  position: relative;
+  min-width: 0;
+}
+
+/* Figma 313:14108 ToggleButton: 13/20 regular secondary label, 4px gap,
+   12px caption chevron; 28px chip height matches the sibling Plan /
+   Read-only selects in the same tool row. */
+.imn-ms-trigger {
+  anchor-name: var(--dsh-model-anchor);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  /* Preferred width: the composer measures this expanded seat against the
+     space the other controls leave, so the cap must not shrink with the row.
+     A row-relative cap would let the measured demand fall with the available
+     width, and the expanded text would then always fit. */
+  max-width: 360px;
+  height: 28px;
+  padding: 0 4px 0 8px;
+  border: none;
+  /* Rounded chip chrome, matching the sibling permission trigger. */
+  border-radius: var(--dsw-radius-sm);
+  outline: none;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 400;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .imn-ms-trigger:hover:not(:disabled) {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+}
+
+.imn-ms-trigger:focus-visible:not([data-selection-focus]) {
+  box-shadow: 0 0 0 2px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+}
+
+.imn-ms-trigger:disabled {
+  color: var(--dsw-alias-label-dimmed);
+  cursor: default;
+}
+
+.imn-ms-triggerLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Effort value beside the model name (mock's 'High': same 13/20/400, caption
+   tone). Adaptive priority: the huge shrink factor makes the effort absorb
+   all deficit first — it ellipsizes away to nothing before the model name
+   loses a single pixel, and the chevron stays snug throughout. */
+.imn-ms-triggerEffort {
+  flex-shrink: 1000;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-caption);
+}
+
+/* The Models glyph replaces the text when the composer row cannot fit it. */
+.imn-ms-triggerIcon {
+  display: var(--dsh-composer-model-icon-display, none);
+  flex: 0 0 auto;
+}
+
+/* The composer measures expanded row demand and owns these display variables.
+   Outside a composer, the trigger retains its text. */
+.imn-ms-triggerLabel,
+.imn-ms-triggerEffort {
+  display: var(--dsh-composer-model-text-display, block);
+}
+
+.imn-ms-chevron {
+  flex: 0 0 auto;
+  color: var(--dsw-alias-label-caption);
+  transition: transform 120ms ease;
+}
+
+.imn-ms-chevronOpen {
+  transform: rotate(180deg);
+}
+
+/* The body portal escapes overflow ancestors. CSS anchors keep the card above
+   its trigger; layout viewport bounds do not shrink during pinch zoom. */
+.imn-ms-menu {
+  box-sizing: border-box;
+  position: fixed;
+  position-anchor: var(--dsh-model-anchor);
+  top: max(12px, var(--dsh-frame-overlay-top, 12px));
+  left: 12px;
+  /* Anchor insets stay linear because scroll compensation runs after layout. */
+  right: anchor(right);
+  bottom: calc(anchor(top) + 8px);
+  align-self: safe end;
+  justify-self: safe end;
+  margin: 0;
+  z-index: 1100;
+  display: flex;
+  flex-direction: column;
+  /* Rows size the card up to its visible bounds; longer names ellipsize. */
+  width: fit-content;
+  height: fit-content;
+  min-width: min(240px, calc(100vw - 24px));
+  max-width: min(420px, calc(100vw - 24px));
+  max-height: min(360px, calc(100dvh - 96px));
+  overflow: hidden;
+  padding: 4px;
+  /* Surface tokens match the Menu primitive card (ui-primitives
+   * Menu.module.css) so every dropdown reads as the same material. */
+  border: 0;
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
+  box-shadow: var(--dsw-elevation-prominent);
+  color: var(--dsw-alias-label-primary);
+  /* Elevated surface: the scrollbar thumb takes the l2 elevation tokens.
+     Declared here rather than on the scrolling `.imn-ms-groups` child so the
+     elevation choice sits with the surface; the custom properties inherit
+     down to whichever descendant actually scrolls (see ui-theme
+     styles/scrollbar.css for the rebinding contract). */
+  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
+  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
+}
+
+.imn-ms-status,
+.imn-ms-empty {
+  padding: 8px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.imn-ms-error,
+.imn-ms-warning {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 3px;
+  padding: 6px 7px;
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-interactive-bg-hover-danger);
+  color: var(--dsw-alias-state-error-primary);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.imn-ms-warning {
+  background: var(--dsw-alias-bg-module-platform);
+  color: var(--dsw-alias-state-warn-label);
+}
+
+.imn-ms-retry {
+  flex: 0 0 auto;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.imn-ms-searchRow {
+  position: relative;
+  flex-shrink: 0;
+  margin: 2px 0 3px;
+}
+
+.imn-ms-searchRow .imn-ms-search {
+  display: flex;
+  height: auto;
+  padding: 5px 7px;
+  border: 0 solid transparent;
+  border-radius: var(--dsw-radius-md);
+  background: transparent;
+}
+
+.imn-ms-searchRow .imn-ms-searchWithQuery {
+  padding-right: 34px;
+}
+
+.imn-ms-searchClear {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  corner-shape: round;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+
+.imn-ms-searchClear:focus-visible {
+  outline: none;
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+@media (hover: hover) {
+  .imn-ms-searchClear:hover {
+    outline: none;
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+}
+
+.imn-ms-searchRow .imn-ms-search:focus-within {
+  border-color: transparent;
+}
+
+.imn-ms-searchRow .imn-ms-search input {
+  padding: 0;
+  font-size: 12px;
+  line-height: normal;
+}
+
+@media (pointer: coarse) {
+  .imn-ms-searchRow .imn-ms-search input {
+    font-size: 16px;
+  }
+}
+
+.imn-ms-searchRow .imn-ms-search input::placeholder {
+  color: var(--dsw-alias-label-caption);
+}
+
+.imn-ms-groups:not([hidden]) {
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.imn-ms-option {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: auto;
+  min-width: 100%;
+  min-height: 34px;
+  padding: 5px 7px;
+  border: none;
+  border-radius: var(--dsw-radius-md);
+  outline: none;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.imn-ms-option:focus-visible,
+.imn-ms-optionActive:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.imn-ms-modelOption {
+  max-width: 100%;
+}
+
+@media (hover: hover) {
+  .imn-ms-option:not(.imn-ms-modelOption):hover:not(:disabled) {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+}
+
+/* Selection marker is the trailing check, not a fill — matches the Menu
+ * primitive's selected treatment. */
+.imn-ms-selected {
+  background: transparent;
+}
+
+.imn-ms-option:disabled {
+  color: var(--dsw-alias-label-dimmed);
+  cursor: default;
+}
+
+.imn-ms-optionCopy {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.imn-ms-modelName {
+  overflow: hidden;
+  color: inherit;
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.imn-ms-badgedName {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  gap: 4px;
+  vertical-align: baseline;
+  white-space: nowrap;
+}
+
+.imn-ms-badgedNameText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.imn-ms-badge {
+  flex: none;
+}
+
+.imn-ms-check {
+  display: grid;
+  place-items: center;
+  flex: 0 0 14px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.imn-ms-check svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* Two-level root cells use the same compact rhythm as the model rows. */
+.imn-ms-cell {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: auto;
+  min-width: 100%;
+  height: 34px;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--dsw-radius-md);
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+  line-height: 20px;
+  cursor: pointer;
+  text-align: left;
+  outline: none;
+}
+
+.imn-ms-cell:focus-visible {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+@media (hover: hover) {
+  .imn-ms-cell:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+}
+
+.imn-ms-cellLabel {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.imn-ms-cellValue {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.imn-ms-cellChevron {
+  flex: 0 0 auto;
+  width: 12px;
+  height: 12px;
+  color: var(--dsw-alias-menu-icon);
+}
+
+/* Imagen host trigger: preserve its image identity and compact label layout. */
+.imn-ms-root{display:flex;justify-content:flex-end;flex:1 0 104px;width:104px;min-width:min(104px,100%);max-width:190px;container-type:inline-size}
+.imn-ms-root[data-state=off]{min-width:32px;width:32px;flex-basis:32px;max-width:100px}
+.imn-ms-root .imn-ms-trigger{max-width:100%;padding-right:6px;flex:1 1 auto}
+.imn-ms-root .imn-ms-triggerIcon{display:block;flex:0 0 16px}
+.imn-ms-root .imn-ms-triggerLabel{display:block;flex:1 1 auto}
+.imn-ms-root .imn-ms-triggerEffort{flex:none}
+@container (max-width:110px){.imn-ms-root .imn-ms-chevron{display:none}}
+@container (max-width:60px){.imn-ms-root[data-state=off] .imn-ms-triggerLabel{display:none}}
+/* The menu is portaled into body, so anchor to its own trigger variables. */
+.imn-ms-menu{position:fixed;inset:max(12px,var(--dsh-frame-overlay-top,12px)) anchor(right) calc(anchor(top) + 8px) 12px}

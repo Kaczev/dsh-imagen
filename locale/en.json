@@ -1,0 +1,8 @@
+{
+  "meta": {
+    "title": "Imagen image generation",
+    "description": "Generate and edit images with OpenAI-compatible APIs or configured ComfyUI workflows.",
+    "detail": "docs/DETAIL.md"
+  },
+  "settings": { "title": "Imagen settings" }
+}

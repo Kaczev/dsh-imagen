@@ -1,0 +1,8 @@
+{
+  "meta": {
+    "title": "Imagen 图像生成",
+    "description": "通过 OpenAI 兼容 API 或已配置的 ComfyUI 工作流生成和编辑图像。",
+    "detail": "docs/DETAIL.md"
+  },
+  "settings": { "title": "Imagen 设置" }
+}

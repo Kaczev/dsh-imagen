@@ -1,0 +1,41 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { Config } from './host/config.mjs';
+import { installApi, applySavedDefaults } from './host/api.mjs';
+import { installTools } from './host/tools.mjs';
+import { generate } from './providers/generate.mjs';
+
+export { Config };
+export const name = 'dsh-imagen';
+export const inject = ['connection', 'credentials', 'configEditor', 'attachments', 'tools', 'skills', 'agents', 'llm'];
+
+function skill(name) {
+  const directory = new URL(`./skills/${name}/`, import.meta.url);
+  const path = fileURLToPath(new URL('SKILL.md', directory));
+  const text = readFileSync(path, 'utf8').replaceAll('\r\n', '\n');
+  const [, description, content] = /^---\nname: [^\n]+\ndescription: ([^\n]+)\n---\n([\s\S]*)$/.exec(text);
+  return { name, description, content, path, source: 'runtime', resourceBase: { kind: 'directory', path: fileURLToPath(directory) } };
+}
+
+export async function apply(ctx, rawConfig) {
+  const config = await applySavedDefaults(rawConfig.get?.() ?? rawConfig);
+  const imagen = skill('imagen');
+  ctx.effect(() => ctx.skills.register(imagen));
+  let removeKrea;
+  const updateKrea = ({ kreaEnabled }) => {
+    if (kreaEnabled && !removeKrea) removeKrea = ctx.skills.register(skill('krea2-image-prompt'));
+    if (!kreaEnabled && removeKrea) { removeKrea(); removeKrea = undefined; }
+  };
+  updateKrea(config);
+  const api = installApi(ctx, config, updateKrea);
+  const tools = installTools(ctx, {
+    getSelection: api.state.getSelection,
+    generate: async (selection, args, options) => {
+      const apiKey = selection.connectionId ? await api.state.getApiKey(selection.connectionId, selection.url) : undefined;
+      return generate({ ...selection, apiKey }, args, options, ctx.attachments);
+    },
+    skills: { imagen }, taskStore: api.taskStore,
+  });
+  api.attachTools(tools);
+  ctx.effect(() => () => { tools?.dispose?.(); api.dispose(); removeKrea?.(); });
+}
