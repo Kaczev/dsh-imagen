@@ -13,29 +13,70 @@ const {installTools}=await import('./tools.mjs');
 const ref={attachmentId:'test',mediaType:'image/png',bytes:8,width:1,height:1};
 const skill={name:'imagen',content:'instructions',resourceBase:{kind:'directory',path:'/skills/imagen'}};
 function fixture({background=false,vision=true,waitMs=1000,workflowHasActiveTrigger}={}) {
-  const definitions=new Map(),events=new Map(),calls=[],notices=[];
+  const definitions=new Map(),registeredSkills=new Map(),events=new Map(),calls=[],notices=[];
   let complete,fail;
   const s={id:'api',name:'image',supportsImages:true,resolutions:[1024],ratios:['1:1'],resolution:1024,background};
-  const agent={id:'session',status:'idle',session:{id:'session',deriveMessages:()=>[{role:'user',source:{kind:'user'},content:[{type:'image',attachment:ref}]}]},model:{current:()=>({provider:'test',model:'chat'})},followup:m=>notices.push(m),inject:m=>notices.push(m),ctx:{tools:{register(d,o){definitions.set(d.name,{d,o});return ()=>definitions.delete(d.name);}}}};
-  const ctx={on(e,f){events.set(e,f);return ()=>events.delete(e);},agents:{get:id=>id==='session'?agent:undefined},get:()=>({resolveModelInfo:async()=>({inputModalities:vision?['image']:['text']})})};
-  const api=installTools(ctx,{skills:{imagen:skill},workflowHasActiveTrigger,getSelection:()=>s.id==='off'?undefined:s,waitMs,generate:(selection,args,opts)=>new Promise((res,rej)=>{calls.push({selection,args,opts});complete=res;fail=rej;opts.signal.addEventListener('abort',()=>rej(Error('cancelled')));})});
+  function scope(registry) {
+    return { register(d,o) { registry.set(d.name,{d,o}); return () => registry.delete(d.name); } };
+  }
+  function agentContext(tools, skills) {
+    return {tools:scope(tools), inject(deps, apply) {
+      assert.deepEqual(deps, ['skills']);
+      const registry = scope(skills);
+      let dispose;
+      apply({skills:{register(definition) { dispose = registry.register(definition); }}});
+      return {dispose};
+    }};
+  }
+  const agent={id:'session',status:'idle',session:{id:'session',deriveMessages:()=>[{role:'user',source:{kind:'user'},content:[{type:'image',attachment:ref}]}]},model:{current:()=>({provider:'test',model:'chat'})},followup:m=>notices.push(m),inject:m=>notices.push(m),ctx:agentContext(definitions,registeredSkills)};
+  const agents = new Map([[agent.id, agent]]);
+  const selections = new Map([[agent.id, s]]);
+  const ctx={on(e,f){events.set(e,f);return ()=>events.delete(e);},agents:{get:id=>agents.get(id),list:()=>[...agents.values()]},get:()=>({resolveModelInfo:async()=>({inputModalities:vision?['image']:['text']})})};
+  const api=installTools(ctx,{skills:{imagen:skill},workflowHasActiveTrigger,getSelection:id=>selections.get(id)?.id==='off'?undefined:selections.get(id),waitMs,generate:(selection,args,opts)=>new Promise((res,rej)=>{calls.push({selection,args,opts});complete=res;fail=rej;opts.signal.addEventListener('abort',()=>rej(Error('cancelled')));})});
   function claim(){events.get('agent/inbox/claimed')({agent,message:{source:{kind:'user'}}});}
   function load(value={...skill,provider:'runtime'}){events.get('tools/result')({name:'skill',arguments:{name:'imagen'},agent},{isError:false,value});}
   function run(){const c=new AbortController();return {c,p:definitions.get('imagen_generate').d.execute({prompt:'test'}, {agent,signal:c.signal})};}
-  return {api,s,agent,events,calls,notices,claim,load,definitions,run,finish:()=>complete([ref,ref]),fail:()=>fail(Error('provider failed'))};
+  return {api,s,agent,agents,selections,agentContext,registeredSkills,events,calls,notices,claim,load,definitions,run,finish:()=>complete([ref,ref]),fail:()=>fail(Error('provider failed'))};
 }
 const flush=()=>new Promise(res=>setImmediate(res));
-test('turning generation off removes its tool on the next message and preserves task lookup', () => {
+test('session selection gates the skill and both tools through startup, re-enable and disposal', async () => {
   const f = fixture();
-  f.claim();
+  assert.ok(f.registeredSkills.has('imagen'));
   f.load();
+  const stale = [...f.definitions.values()];
+  assert.equal(stale.length, 2);
+  const otherSkills = new Map(), otherTools = new Map();
+  const other = {id:'other', session:{id:'other'}, ctx:f.agentContext(otherTools,otherSkills)};
+  f.agents.set(other.id, other);
+  f.events.get('agent/created')({agent:other});
+  assert.equal(otherSkills.size, 0);
+  f.selections.set(other.id, {...f.s});
+  f.api.refreshSelections(other.id);
+  assert.ok(otherSkills.has('imagen'));
+  f.events.get('tools/result')({agent:other,name:'skill',arguments:{name:'imagen'}},{isError:false,value:{...skill,provider:'runtime'}});
+  assert.equal(otherTools.size, 2);
   f.s.id = 'off';
-  f.claim();
-  assert.equal(f.definitions.has('imagen_generate'), false);
-  assert.equal(f.definitions.has('imagen_task'), true);
+  f.api.refreshSelections(f.agent.id);
+  assert.equal(f.registeredSkills.size, 0);
+  f.load();
+  assert.equal(f.definitions.size, 0);
+  assert.equal(otherTools.size, 2);
+  assert.equal(otherSkills.size, 1);
   f.s.id = 'api';
-  f.claim();
-  assert.equal(f.definitions.has('imagen_generate'), true);
+  f.api.refreshSelections(f.agent.id);
+  assert.equal(f.registeredSkills.size, 1);
+  assert.equal(f.definitions.size, 2);
+  for (const {d,o} of stale) {
+    assert.equal(o.when({agent:f.agent}), false);
+    await assert.rejects(d.execute({}, {agent:f.agent}), /disabled/);
+  }
+  f.events.get('agent/disposed')({agent:f.agent});
+  assert.equal(f.definitions.size, 0);
+  assert.equal(f.registeredSkills.size, 0);
+  assert.equal(otherTools.size, 2);
+  f.api.dispose();
+  assert.equal(otherTools.size, 0);
+  assert.equal(otherSkills.size, 0);
 });
 test('skill provenance and snapshot: changing selection cannot change the advertised default or execution for this message',async()=>{
   const f=fixture();f.claim();f.load({...skill,provider:'other'});assert.equal(f.definitions.size,0);f.load();assert.equal(f.definitions.size,2);

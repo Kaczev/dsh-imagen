@@ -52,15 +52,19 @@ function inputs(agent, ids, store) {
 /** Synchronous getSelection snapshots at human-input claim, before tool admission. */
 export function installTools(ctx,{getSelection,workflowHasActiveTrigger,generate,skills,taskStore,getTaskStore,waitMs=180_000}) {
   const store=taskStore ?? getTaskStore?.() ?? createTaskStore();
-  const owners=new Map(), active=new Set(), snapshots=new WeakMap(), running=new Map();
+  const owners=new Map(), skillOwners=new Map(), active=new Set(), snapshots=new WeakMap(), running=new Map();
+  let disposed=false;
   const subscriptions=[];
   const skill=skills.imagen;
   const rendered=renderSkillContent({...skill,provider:'runtime'});
-  const capture=agent=>{
-    const s=getSelection(sessionId(agent));
-    if (s?.then) throw Error('Imagen selection must be synchronous at message admission.');
-    snapshots.set(agent,s ? structuredClone(s) : null);
-  };
+  function selectionFor(agent) {
+    const selection = getSelection(sessionId(agent));
+    if (selection?.then) throw Error('Imagen selection must be synchronous at message admission.');
+    return selection;
+  }
+  function capture(agent, selection) {
+    snapshots.set(agent, selection ? structuredClone(selection) : null);
+  }
   const getTask=(sid,id)=>projectTask(store.get(sid,id));
   const cancelTask=(sid,id)=>{
     const job=running.get(id);
@@ -80,17 +84,18 @@ export function installTools(ctx,{getSelection,workflowHasActiveTrigger,generate
     const msg=createUserMessage({source:{kind:'imagen-task',form:'notice',task_id:t.task_id},content:output.render({},result)});
     if (agent.status==='idle') agent.followup(msg); else agent.inject(msg);
   }
-  const taskTool=defineTool({name:'imagen_task',description:'Check an image task, retrieve its images, or request cancellation.',parameters:{task_id:{type:'string',required:true,description:'Task ID returned by imagen_generate.'},action:{type:'string',enum:['get','cancel'],default:'get',description:'Task operation.'}},output,presentResult,
+  const makeTaskTool=admitted=>defineTool({name:'imagen_task',description:'Check an image task, retrieve its images, or request cancellation.',parameters:{task_id:{type:'string',required:true,description:'Task ID returned by imagen_generate.'},action:{type:'string',enum:['get','cancel'],default:'get',description:'Task operation.'}},output,presentResult,
     async execute(args,exec) {
+      if (!admitted(exec.agent)) throw Error('Imagen is disabled in this conversation.');
       const sid=sessionId(exec.agent);
       const t=args.action==='cancel'?cancelTask(sid,args.task_id):getTask(sid,args.task_id);
       if (!t) throw Error('Image task not found in this conversation.');
       return value(exec.agent,t,exec.signal);
     }});
-  const makeTool=(agent,s,fields)=>defineTool({name:'imagen_generate',description:`Generate${s.supportsImages?' or edit':''} images with the selected model or workflow and return them to the conversation.`,parameters:fields,output,presentResult,
+  const makeTool=(agent,s,fields,admitted)=>defineTool({name:'imagen_generate',description:`Generate${s.supportsImages?' or edit':''} images with the selected model or workflow and return them to the conversation.`,parameters:fields,output,presentResult,
     presentCall:args=>({card:'generic',title:'Generate images',rawInput:args.prompt}),
     async execute(args,exec) {
-      if (exec.agent!==agent) throw Error('Wrong conversation.');
+      if (!admitted(exec.agent)) throw Error('Imagen is disabled in this conversation.');
       if (!args.prompt.trim() || Object.keys(args).some(k=>!Object.hasOwn(fields,k))) throw Error('Unsupported or empty image request.');
       if (Object.hasOwn(args, 'resolution') && (!Number.isSafeInteger(args.resolution) || args.resolution <= 0)) throw Error('Resolution must be a positive integer.');
       if (Object.hasOwn(args, 'aspect_ratio') && (typeof args.aspect_ratio !== 'string' || !/^[1-9]\d*:[1-9]\d*$/.test(args.aspect_ratio))) throw Error('Expected a positive W:H aspect ratio.');
@@ -125,23 +130,63 @@ export function installTools(ctx,{getSelection,workflowHasActiveTrigger,generate
         return value(agent,latest);
       } finally {clearTimeout(timer);exec.signal.removeEventListener('abort',abort);}
     }});
-  function clear(agent) {for(const off of owners.get(agent)??[]) off(); owners.delete(agent);}
+  function clear(agent) {
+    const registration = owners.get(agent);
+    owners.delete(agent);
+    for (const off of registration?.off ?? []) off();
+  }
   function register(agent) {
     clear(agent);
-    const scope=agent.ctx.tools,s=snapshots.get(agent);
-    const when=({agent:caller})=>caller===agent && active.has(agent);
-    const off=[scope.register(taskTool,{when})]; owners.set(agent,off);
-    if (s) {
-      const activeTrigger = s.kind === 'comfy' && workflowHasActiveTrigger(s);
-      off.push(scope.register(makeTool(agent,s,parameters(s,activeTrigger)),{when}));
-    }
+    const selection = snapshots.get(agent);
+    if (!selection || !active.has(agent)) return;
+    const registration = { off: [] };
+    owners.set(agent, registration);
+    const admitted = caller => caller === agent && owners.get(agent) === registration;
+    const when = ({agent: caller}) => admitted(caller);
+    const scope = agent.ctx.tools;
+    const activeTrigger = selection.kind === 'comfy' && workflowHasActiveTrigger(selection);
+    registration.off.push(scope.register(makeTaskTool(admitted), {when}));
+    registration.off.push(scope.register(makeTool(agent, selection, parameters(selection, activeTrigger), admitted), {when}));
   }
   function unlock(agent) {
-    if (!snapshots.has(agent)) capture(agent);
-    if (!active.has(agent)) {active.add(agent);register(agent);}
+    if (disposed || ctx.agents.get(sessionId(agent)) !== agent || !skillOwners.has(agent)) return;
+    if (!snapshots.has(agent)) capture(agent, selectionFor(agent));
+    if (!active.has(agent)) { active.add(agent); register(agent); }
   }
-  subscriptions.push(ctx.on('agent/inbox/claimed',({agent,message})=>{
-    if (message.source?.kind==='user') {capture(agent);if (active.has(agent)) register(agent);}
+  function refresh(agent, claimed = false) {
+    const selection = selectionFor(agent);
+    const wasEnabled = skillOwners.has(agent);
+    if (selection && !wasEnabled) {
+      const fiber = agent.ctx.inject(['skills'], scoped => { scoped.skills.register(skill); });
+      skillOwners.set(agent, () => fiber.dispose());
+    } else if (!selection && wasEnabled) {
+      clear(agent);
+      skillOwners.get(agent)();
+      skillOwners.delete(agent);
+    }
+    if (claimed || wasEnabled !== Boolean(selection)) {
+      capture(agent, selection);
+      register(agent);
+    }
+  }
+  function removeAgent(agent) {
+    clear(agent);
+    skillOwners.get(agent)?.();
+    skillOwners.delete(agent);
+    active.delete(agent);
+    snapshots.delete(agent);
+  }
+  function refreshSelections(sid) {
+    if (disposed) return;
+    if (sid !== undefined) {
+      const agent = ctx.agents.get(sid);
+      if (agent) refresh(agent);
+      return;
+    }
+    for (const agent of ctx.agents.list()) refresh(agent);
+  }
+  subscriptions.push(ctx.on('agent/created',({agent})=>refresh(agent)),ctx.on('agent/inbox/claimed',({agent,message})=>{
+    if (message.source?.kind==='user') refresh(agent, true);
   }),ctx.on('tools/result',(exec,r)=>{
     const v=r.value;
     if (exec.agent && exec.name==='skill' && exec.arguments?.name===skill.name && r.isError===false && v?.provider==='runtime' && v.name===skill.name && v.content===skill.content && v.resourceBase?.path===skill.resourceBase.path && v.resourceBase.kind==='directory') unlock(exec.agent);
@@ -151,6 +196,19 @@ export function installTools(ctx,{getSelection,workflowHasActiveTrigger,generate
     if (source?.kind==='skill-invocation' && source.name===skill.name && source.form==='instructions' && content?.length===1 && content[0].text===rendered) {
       const agent=ctx.agents.get(session.id); if (agent?.session===session) unlock(agent);
     }
-  }),ctx.on('agent/disposed',({agent})=>{clear(agent);active.delete(agent);for(const job of running.values()) if(job.sid===sessionId(agent))job.controller.abort();}));
-  return { getTask,cancelTask,listTasks:sid=>store.list(sid).map(projectTask), dispose(){for(const off of subscriptions)off();for(const agent of active)clear(agent);active.clear();for(const job of running.values())job.controller.abort();} };
+  }),ctx.on('agent/disposed',({agent})=>{
+    removeAgent(agent);
+    for (const job of running.values()) if (job.sid === sessionId(agent)) job.controller.abort();
+  }));
+  refreshSelections();
+  return {
+    getTask, cancelTask, refreshSelections, listTasks: sid => store.list(sid).map(projectTask),
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      for (const off of subscriptions) off();
+      for (const agent of new Set([...skillOwners.keys(), ...active])) removeAgent(agent);
+      for (const job of running.values()) job.controller.abort();
+    },
+  };
 }

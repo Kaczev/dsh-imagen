@@ -135,6 +135,10 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
             h('input',{type:'checkbox',checked:state.checked(c.id),onChange:e=>choose([c],e.target.checked)}),
             h('span',{className:ms('candidateId'),title:c.name||c.id},workflows?(c.path||c.name):c.id))))));
     }
+    const rowKeys = new WeakMap();
+    const autofocusRows = new WeakSet();
+    const rowKey = row => { if (!rowKeys.has(row)) rowKeys.set(row, crypto.randomUUID()); return rowKeys.get(row); };
+    const modelIdError = (row, rows) => !row.id.trim() ? t('请输入模型 ID。','Enter a model ID.') : rows.some(other=>other!==row && other.id.trim()===row.id.trim()) ? t('模型 ID 已存在。','This model ID is already listed.') : '';
     const newModel=c=>({id:c.id,name:c.name||c.id,supportsImages:false,resolutionEnabled:true,resolutions:[1024]});
     const levelsOf = item => item.resolutions ?? [1024];
     function levelError(levels, index) {
@@ -177,58 +181,69 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
     }
     function modelRow(item, update, remove, apiModel, rows, reorder, editor) {
       const index = rows.indexOf(item), position = index + 1;
-      const expanded = editor.expanded.includes(item.id);
+      const key = apiModel ? rowKey(item) : item.id;
+      const idError = apiModel && modelIdError(item,rows);
+      const expanded = editor.expanded.includes(key);
       const half = event => {const rect=event.currentTarget.getBoundingClientRect();return event.clientY<rect.top+rect.height/2?'before':'after';};
       const move = (from,to) => {
         if(from===to||from<0||to<0||to>=rows.length)return;
         const ordered=[...rows];ordered.splice(to,0,ordered.splice(from,1)[0]);reorder(ordered);
       };
-      const canDrop = editor.dragging !== null && editor.dragging !== item.id;
+      const canDrop = editor.dragging !== null && editor.dragging !== key;
       const reorderHelp=t('拖拽排序，或使用上下方向键。','Drag to reorder, or use the up and down arrow keys.');
       const imageAllowed=apiModel||Boolean(item.bindings?.images?.length);
       function input(label, value, attrs) {
         return h('input',{className:ms('input'),type:'text',value,placeholder:label,'aria-label':label+' '+position,...attrs});
       }
       const name=t('显示名称','Display name');
-      return h('div',{key:item.id,className:ms('modelEntry'),'data-row-key':item.id,'data-dragging':editor.dragging===item.id||undefined,
-        'data-drop-target':editor.target?.id===item.id?editor.target.side:undefined,
-        onDragOver:e=>{if(canDrop){e.preventDefault();e.dataTransfer.dropEffect='move';editor.over({id:item.id,side:half(e)});}},
-        onDragLeave:e=>{if(!e.currentTarget.contains(e.relatedTarget)&&editor.target?.id===item.id)editor.over(null);},
-        onDrop:e=>{if(!canDrop)return;e.preventDefault();const from=rows.findIndex(r=>r.id===editor.dragging);move(from,index+(half(e)==='after'?1:0)-(from<index?1:0));editor.end();}},
+      return h('div',{key,className:ms('modelEntry'),'data-row-key':key,'data-dragging':editor.dragging===key||undefined,
+        'data-drop-target':editor.target?.id===key?editor.target.side:undefined,
+        onDragOver:e=>{if(canDrop){e.preventDefault();e.dataTransfer.dropEffect='move';editor.over({id:key,side:half(e)});}},
+        onDragLeave:e=>{if(!e.currentTarget.contains(e.relatedTarget)&&editor.target?.id===key)editor.over(null);},
+        onDrop:e=>{if(!canDrop)return;e.preventDefault();const from=rows.findIndex(r=>(apiModel?rowKey(r):r.id)===editor.dragging);move(from,index+(half(e)==='after'?1:0)-(from<index?1:0));editor.end();}},
         h('div',{className:ms('modelRow'),'data-expanded':expanded||undefined},h(ui.Tooltip,{label:reorderHelp,portal:true},
           h('button',{type:'button',className:ms('iconButton','modelDragHandle'),'aria-label':t('排序','Reorder')+' '+position,'aria-keyshortcuts':'ArrowUp ArrowDown','aria-description':reorderHelp,draggable:true,
-            onDragStart:e=>{e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('application/x-imagen-model-order',String(position));editor.start(item.id);editor.preview.start(e,e.currentTarget.closest('[data-row-key]'));},
+            onDragStart:e=>{e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('application/x-imagen-model-order',String(position));editor.start(key);editor.preview.start(e,e.currentTarget.closest('[data-row-key]'));},
             onDragEnd:()=>{editor.preview.clear();editor.end();},onKeyDown:e=>{if(e.key==='ArrowUp'||e.key==='ArrowDown'){e.preventDefault();e.stopPropagation();move(index,index+(e.key==='ArrowUp'?-1:1));}}},h(ui.IconDragHandleOutlineRegular,{size:14}))),
-          input(apiModel?t('模型 ID','Model ID'):t('工作流','Workflow'),apiModel?item.id:item.path||item.name,{readOnly:true}),
-          h('button',{type:'button',className:ms('iconButton'),'aria-label':t('模型选项','Model options')+' '+position,'aria-expanded':expanded,title:t('模型选项','Model options'),onClick:e=>{e.currentTarget.focus();editor.toggle(item.id);}},h(expanded?ui.IconChevronDownOutlineRegular:ui.IconChevronRightOutlineRegular,{size:14})),
+          input(apiModel?t('模型 ID','Model ID'):t('工作流','Workflow'),apiModel?item.id:item.path||item.name,{readOnly:!apiModel,autoFocus:autofocusRows.has(item),onChange:apiModel?e=>update({id:e.target.value}):undefined,'aria-invalid':!!idError,'aria-describedby':idError?`imn-id-${key}`:undefined}),
+          h('button',{type:'button',className:ms('iconButton'),'aria-label':t('模型选项','Model options')+' '+position,'aria-expanded':expanded,title:t('模型选项','Model options'),onClick:e=>{e.currentTarget.focus();editor.toggle(key);}},h(expanded?ui.IconChevronDownOutlineRegular:ui.IconChevronRightOutlineRegular,{size:14})),
           h('button',{type:'button',className:ms('iconButton','iconButtonDanger'),'aria-label':t('删除模型','Delete model')+' '+position,title:t('删除模型','Delete model'),onClick:remove},h(ui.IconTrashOutlineRegular,{size:14})),
-          h('label',{className:ms('modelField','modelName')},h('span',{className:ms('modelFieldLabel','modelNameLabel')},name),input(name,item.name||'',{readOnly:!apiModel,onFocus:()=>{if(!expanded)editor.toggle(item.id);},onChange:e=>update({name:e.target.value})})),
+          idError && h('small',{id:`imn-id-${key}`,className:ms('error'),style:{gridColumn:'1 / -1'}},idError),
+          h('label',{className:ms('modelField','modelName')},h('span',{className:ms('modelFieldLabel','modelNameLabel')},name),input(name,item.name||'',{readOnly:!apiModel,onFocus:()=>{if(!expanded)editor.toggle(key);},onChange:e=>update({name:e.target.value})})),
           expanded && h('div',{className:ms('modelAdvanced')},h('fieldset',{className:ms('modelInputTypes'),'aria-label':t('输入类型','Input types')+' '+position},
             h('legend',{className:ms('modelFieldLabel')},t('输入类型','Input types')),h('div',{className:ms('modelInputChoices')},
               h(ui.Checkbox,{label:t('文本','Text'),checked:true,disabled:true}),h(ui.Checkbox,{label:t('图片','Image'),checked:imageAllowed&&(item.supportsImages??!apiModel),disabled:!imageAllowed,onChange:supportsImages=>update({supportsImages})}))),resolutionEditor(item,update,position))));
     }
     function Connection({c,update,remove,editing,toggle}){
-      const [manual,setManual]=R.useState(''),[catalog,setCatalog]=R.useState(null),[busy,work]=R.useState(false),[err,fail]=R.useState('');
+      const [customOpen,setCustomOpen]=R.useState(!c.url),[catalog,setCatalog]=R.useState(null),[busy,work]=R.useState(false),[err,fail]=R.useState('');
       const [revealed,reveal]=R.useState(false),editor=useRowEditor();
       async function discover(){
         work(true);fail('');try{const data=await request('models',post({id:c.id,url:c.url,...c.apiKey?{apiKey:c.apiKey}:{}}));if(data.models.length)setCatalog(makePicker(data.models.map(id=>({id,name:id}))));else fail(t('提供商没有返回模型。可手动添加。','The provider listed no models. Add them by hand.'));}catch(e){fail(e.message);}finally{work(false);}
       }
-      function add(value){const id=value.trim();if(!id||c.models.some(m=>m.id===id))return;update({models:[...c.models,newModel({id})]});setManual('');}
-      const drop=id=>update({models:c.models.filter(m=>m.id!==id)});
+      function addModel() {
+        const row = newModel({id:''});
+        autofocusRows.add(row);
+        update({models:[...c.models,row]});
+      }
+      function editModel(row, patch) {
+        const next = {...row,...patch};
+        rowKeys.set(next,rowKey(row));
+        update({models:c.models.map(model=>model===row?next:model)});
+      }
       const proposed=catalog?pickerState(catalog,c.models,newModel):null;
       const keyLabel=t('API 密钥','API key');
-      const saved=c.hasKey&&!c.apiKey;
+      const saved=c.hasKey&&!c.apiKey&&!c.endpointEdited;
       const eye='M1.5 8C2.9 5.25 5.25 3.5 8 3.5C10.75 3.5 13.1 5.25 14.5 8C13.1 10.75 10.75 12.5 8 12.5C5.25 12.5 2.9 10.75 1.5 8Z';
       return h('li',{className:'imn-card'},providerHeader({name:c.name||t('新连接','New connection'),custom:true,credential:c.hasKey,editing,toggle:()=>{reveal(false);toggle();},remove}),
         editing&&h('div',{className:'imn-editor'},
           h('div',{className:'imn-field'},h('label',{htmlFor:'imagen-key-'+c.id},keyLabel),h('div',{className:'imn-key','data-saved':saved},
-            h('input',{id:'imagen-key-'+c.id,className:'imn-input',type:c.apiKey&&revealed?'text':'password',autoComplete:'new-password',value:c.apiKey||'',placeholder:saved?'••••••••':'',onChange:e=>{reveal(false);update({apiKey:e.target.value});}}),
+            h('input',{id:'imagen-key-'+c.id,className:'imn-input',type:c.apiKey&&revealed?'text':'password',autoComplete:'new-password',value:c.apiKey||'',placeholder:saved?(c.keyPreview||'••••••••'):'',onChange:e=>{reveal(false);update({apiKey:e.target.value});}}),
             !!c.apiKey&&h('button',{type:'button',className:'imn-key-toggle','aria-label':revealed?t('隐藏密钥','Hide key'):t('显示密钥','Show key'),'aria-pressed':revealed,onClick:()=>reveal(!revealed)},h('svg',{viewBox:'0 0 16 16',width:16,height:16,fill:'none',stroke:'currentColor',strokeWidth:1.3,strokeLinecap:'round','aria-hidden':true},h('path',{d:eye+(revealed?'M2.5 2.5L13.5 13.5':'M10 8A2 2 0 1 1 6 8A2 2 0 1 1 10 8Z')}))))),
-          h('details',{className:'imn-custom',open:!c.url||undefined},h('summary',null,t('自定义设置','Custom settings')),h('div',{className:'imn-custom-body'},field(t('连接名称','Connection name'),c.name,name=>update({name})),field(t('API 地址','API URL'),c.url,url=>update({url})))),
+          h('details',{className:'imn-custom',open:customOpen,onToggle:e=>setCustomOpen(e.currentTarget.open)},h('summary',null,t('自定义设置','Custom settings')),h('div',{className:'imn-custom-body'},field(t('连接名称','Connection name'),c.name,name=>update({name})),field(t('API 地址','API URL'),c.url,url=>update({url,endpointEdited:true})),
           h('section',{className:ms('modelCatalog')},h('div',{className:ms('modelListHead')},h('span',{className:ms('modelCatalogTitle')},t('模型目录','Model catalog')),button(busy?t('正在获取…','Asking the provider…'):t('获取模型','Fetch models'),discover,busy||!c.url,ms('linkButton'))),
             discoveryDialog(catalog,setCatalog,proposed,false,()=>{update({models:proposed.rows});setCatalog(null);}),
-            c.models.length?h('div',{className:ms('modelList')},...c.models.map(m=>modelRow(m,p=>update({models:patchRow(c.models,m.id,p)}),()=>drop(m.id),true,c.models,models=>update({models}),editor))):h('p',{className:ms('modelEmpty')},t('尚未添加模型。','No models added.')), 
-            h('div',{className:'imn-inline'},field(t('手动添加模型 ID','Model ID'),manual,setManual),button(t('添加模型','Add model'),()=>add(manual),!manual.trim()||c.models.some(m=>m.id===manual.trim())))),err&&h('p',{role:'alert',className:ms('error')},err)));
+            c.models.length?h('div',{className:ms('modelList')},...c.models.map(m=>modelRow(m,p=>editModel(m,p),()=>update({models:c.models.filter(row=>row!==m)}),true,c.models,models=>update({models}),editor))):h('p',{className:ms('modelEmpty')},t('尚未添加模型。','No models added.')),
+            h('button',{type:'button',className:ms('addModelButton'),onClick:addModel},t('添加模型','Add model'),h(ui.IconPlusOutlineRegular,{size:14}))),err&&h('p',{role:'alert',className:ms('error')},err)))));
     }
     function Settings(){
       const [editing,setEditing]=R.useState('');
@@ -254,10 +269,11 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
         const levels = levelsOf(row);
         return !levels.length || levels.some((_,i)=>levelError(levels,i));
       });
-      const invalidMessage = invalidRow ? t('请检查分辨率档位：','Check resolution presets for ') + (invalidRow.name || invalidRow.id) : '';
+      const invalidProvider = cfg.connections.find(c=>c.models.some(row=>modelIdError(row,c.models)));
+       const invalidMessage = invalidProvider ? t('请检查模型 ID：','Check model IDs for ') + invalidProvider.name : invalidRow ? t('请检查分辨率档位：','Check resolution presets for ') + (invalidRow.name || invalidRow.id) : '';
       const numericRow = row => row.resolutions ? {...row,resolutions:row.resolutions.map(Number)} : row;
-      async function save(){if(invalidRow)return;notify('');work(true);try{
-        const clean={...cfg,workflowFolder:folder.trim(),workflows:cfg.workflows.map(numericRow),connections:cfg.connections.map(({hasKey,apiKey,...c})=>({...c,models:c.models.map(numericRow),...apiKey?{apiKey}:{}}))};
+      async function save(){if(invalidRow||invalidProvider)return;notify('');work(true);try{
+        const clean={...cfg,workflowFolder:folder.trim(),workflows:cfg.workflows.map(numericRow),connections:cfg.connections.map(({hasKey,keyPreview,endpointEdited,apiKey,...c})=>({...c,models:c.models.map(row=>({...numericRow(row),id:row.id.trim()})),...apiKey?{apiKey}:{}}))};
         const saved=await request('config',post(clean));
         set({...saved,connections:saved.connections.map(({apiKey,...c})=>c)});draftFolder(saved.workflowFolder||'');notify(t('配置已保存','Settings saved'));for(const refresh of selectionListeners)void refresh();
       }catch(e){notify(e.message);}finally{work(false);}}
@@ -280,7 +296,7 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
                 discoveryDialog(catalog,discoveries,flowDraft,true,acceptFlow),
                 h('div',{className:ms('modelList')},...cfg.workflows.map(w=>modelRow(w,p=>patch('workflows',w.id,p),()=>drop('workflows',w.id),false,cfg.workflows,rows=>update('workflows',rows),editor))))))), 
         button(t('添加提供商','Add provider'),addConnection,false,'imn-add-provider'),
-        h('div',{className:'imn-editor-actions'},h('p',{role:'status'},invalidMessage||msg),button(t('保存配置','Save settings'),save,busy||!!invalidRow||(folderChanged&&cfg.workflows.some(w=>w.path)),'imn-primary'))));
+        h('div',{className:'imn-editor-actions'},h('p',{role:'status'},invalidMessage||msg),button(t('保存配置','Save settings'),save,busy||!!invalidRow||!!invalidProvider||(folderChanged&&cfg.workflows.some(w=>w.path)),'imn-primary'))));
     }
     function Card({block,sessionId}){const [fresh,set]=R.useState(null),[error,fail]=R.useState('');
       const message=(block.content||[]).filter(x=>x.type==='text').map(x=>x.text).join('\n');let result;

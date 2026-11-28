@@ -21,7 +21,6 @@ function skill(name) {
 export function apply(ctx, rawConfig) {
   const config = validateConfig(rawConfig.get());
   const imagen = skill('imagen');
-  ctx.effect(() => ctx.skills.register(imagen));
   let removeKrea;
   const updateKrea = ({ kreaEnabled }) => {
     if (kreaEnabled && !removeKrea) removeKrea = ctx.skills.register(skill('krea2-image-prompt'));

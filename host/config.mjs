@@ -41,11 +41,15 @@ export function validateConfig(input) {
   const connections = (input.connections || []).map((item) => {
     if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(item.id || '') || typeof item.name !== 'string') throw Error('Each API connection needs a valid id and name.');
     const url = endpoint(item.url);
+    const modelIds = new Set();
     const models = (item.models || []).map(model => {
-      if (typeof model.id !== 'string' || !model.id.trim()) throw Error('Every model needs an id.');
+      const id = typeof model.id === 'string' ? model.id.trim() : '';
+      if (!id) throw Error('Every model needs an id.');
+      if (modelIds.has(id)) throw Error(`Duplicate model id: ${id}`);
+      modelIds.add(id);
       const resolutions = presets(model);
       const ratios = [...presetRatios];
-      return { id: model.id, name: String(model.name || model.id), resolutions, ratios, resolutionEnabled: model.resolutionEnabled !== false, supportsImages: model.supportsImages === true };
+      return { id, name: String(model.name || id), resolutions, ratios, resolutionEnabled: model.resolutionEnabled !== false, supportsImages: model.supportsImages === true };
     });
     return { id: item.id, name: item.name, url, models };
   });
@@ -75,7 +79,12 @@ export function createConfiguration(ctx, config, onSave = async () => {}) {
     const saved = structuredClone(config);
     return {
       ...saved,
-      connections: await Promise.all(saved.connections.map(async row => ({ ...row, hasKey: Boolean(await apiKey(row.id, row.url)) }))),
+      connections: await Promise.all(saved.connections.map(async row => {
+        const key = await apiKey(row.id, row.url);
+        let keyPreview = '';
+        if (key) keyPreview = key.length > 12 ? `${key.slice(0, 8)}••••${key.slice(-4)}` : '••••';
+        return { ...row, hasKey: Boolean(key), keyPreview };
+      })),
     };
   }
   function selection(sessionId) {

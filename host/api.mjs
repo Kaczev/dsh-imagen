@@ -13,8 +13,11 @@ const readJson = async request => {
 };
 
 export function installApi(ctx, config, onSave, taskStore = createTaskStore()) {
-  const state = createConfiguration(ctx, config, onSave);
   let toolApi;
+  const state = createConfiguration(ctx, config, async next => {
+    await onSave?.(next);
+    toolApi?.refreshSelections();
+  });
   const routes = [];
   const route = (path, methods, fn) => routes.push(ctx.connection.fetch.register({ path, methods, requestBody: 'buffered', fetch: async request => {
     if (!methods.includes(request.method)) return failure(Error('Method not allowed.'), 405);
@@ -37,7 +40,9 @@ export function installApi(ctx, config, onSave, taskStore = createTaskStore()) {
     if (!sessionId) return failure(Error('A session id is required.'));
     if (request.method === 'GET') return json(await state.selection(sessionId));
     const body = await readJson(request);
-    return json(await state.setSelection(sessionId, body.id, body.resolution));
+    const selected = await state.setSelection(sessionId, body.id, body.resolution);
+    toolApi?.refreshSelections(sessionId);
+    return json(selected);
   });
   route(`${ROOT}/image`, ['GET'], async request => {
     const params = new URL(request.url).searchParams;

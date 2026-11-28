@@ -11,6 +11,26 @@ const standins = {
 registerHooks({resolve(spec,ctx,next){try{return next(spec,ctx);}catch(error){if(!Object.hasOwn(standins,spec))throw error;return {url:`data:text/javascript,${encodeURIComponent(standins[spec])}`,shortCircuit:true};}}});
 const { validateConfig, createConfiguration } = await import('./config.mjs');
 
+test('selection route refreshes only the changed session after a successful save', async () => {
+  const { installApi } = await import('./api.mjs');
+  const routes = new Map();
+  const ctx = {
+    connection: {fetch: {register(route) { routes.set(route.path, route.fetch); return () => routes.delete(route.path); }}},
+    logger: {warn() {}},
+  };
+  const api = installApi(ctx, validateConfig(fixture()));
+  const refreshed = [];
+  api.attachTools({ refreshSelections(id) { refreshed.push([id, api.state.selection(id).id]); } });
+  const post = id => routes.get('/api/imagen/selection')(new Request('http://localhost/api/imagen/selection?session=A', {
+    method: 'POST', body: JSON.stringify({id, resolution: 2048}),
+  }));
+  assert.equal((await post('off')).status, 200);
+  assert.equal((await post('missing')).status, 400);
+  assert.deepEqual(refreshed, [['A', 'off']]);
+  assert.equal(api.state.selection('B').id, 'api:provider:a');
+  api.dispose();
+});
+
 function fixture() {
   const url = 'http://127.0.0.1:8188';
   const path = 'test.json';
@@ -34,6 +54,57 @@ test('numeric settings round-trip through selection and save without modifying s
   assert.equal(state.getSelection('s').resolution,1234);
   assert.deepEqual(persisted.connections[0].models[0].resolutions,[2048,4096,1234]);
   assert.deepEqual(original.connections[0].models[0].resolutions,[2048,4096]);
+});
+
+test('saved credential previews mask short keys and stay out of persisted configuration', async () => {
+  let key;
+  let persisted;
+  const ctx = {
+    credentials: {readRecord: async () => key && ({kind:'api-key', key})},
+    fiber: {entry:'imagen'}, get: () => ({edit: async (_, apply) => { persisted = apply(); }}),
+  };
+  const state = createConfiguration(ctx, validateConfig(fixture()));
+  for (const [value, expected] of [[undefined, ''], ['short', '••••'], ['123456789012', '••••'], ['abcdefgh-hidden-wxyz', 'abcdefgh••••wxyz']]) {
+    key = value;
+    const visible = await state.publicConfig();
+    assert.equal(visible.connections[0].hasKey, Boolean(key));
+    assert.equal(visible.connections[0].keyPreview, expected);
+    if (key) assert.ok(!JSON.stringify(visible).includes(key));
+    await state.save(visible);
+    assert.ok(!Object.hasOwn(persisted.connections[0], 'keyPreview'));
+  }
+});
+
+test('replacing a saved key scopes its preview to the saved endpoint', async () => {
+  const records = new Map();
+  const ctx = {
+    credentials: {
+      readRecord: async id => records.get(id),
+      modifyRecord: async (id, update) => records.set(id, await update(records.get(id))),
+      deleteRecord: async id => records.delete(id),
+    },
+    fiber: {entry:'imagen'}, get: () => ({edit: async (_, apply) => apply()}),
+  };
+  const state = createConfiguration(ctx, validateConfig(fixture()));
+  const config = await state.publicConfig();
+  config.connections[0].apiKey = 'abcdefgh-first-wxyz';
+  const saved = await state.save(config);
+  const row = saved.connections[0];
+  assert.equal(row.keyPreview, 'abcdefgh••••wxyz');
+  assert.equal(await state.getApiKey(row.id, row.url), config.connections[0].apiKey);
+  assert.ok(!Object.hasOwn(row, 'apiKey'));
+  row.url = 'https://other.example.invalid';
+  const moved = await state.save(saved);
+  assert.equal(moved.connections[0].keyPreview, '');
+  assert.equal(records.size, 0);
+});
+
+test('model IDs are trimmed and unique within each connection', () => {
+  const config = fixture();
+  config.connections[0].models[0].id = ' a ';
+  assert.equal(validateConfig(config).connections[0].models[0].id, 'a');
+  config.connections[0].models.push({id:'a'});
+  assert.throws(() => validateConfig(config), /duplicate/i);
 });
 
 test('model and workflow presets accept only distinct positive integers', () => {

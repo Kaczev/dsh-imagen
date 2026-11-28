@@ -147,11 +147,40 @@ test('saving preserves embedded graph and internal settings and clears the write
   await click(render,'Save settings');const body=app.calls.at(-1).body;assert.deepEqual(body.workflows,cfg.workflows);
   assert.equal(body.background,true);assert.equal(body.kreaEnabled,true);assert.equal(body.connections[0].apiKey,'draft');assert.equal(connectionOf(render()).props.c.apiKey,undefined);
 });
-test('discovery sends stored connection id without adding candidates; manual ID is added once',async()=>{
-  const app=harness(p=>p.endsWith('models')?{models:['m1','m2']}:cfg),settings=settingsView(app);settings();await tick();
-  const connection=connectionOf(settings());let result;const render=app.mount(connection.type,{...connection.props,editing:true,update:p=>{result=p;}});
-  await click(render,'Fetch models');assert.equal(app.calls.at(-1).body.id,'c');assert.equal(result,undefined);
-  enter(fieldControl(render(),'Model ID'),'custom');click(render,'Add model');assert.deepEqual({...result.models[0],resolutions:[...result.models[0].resolutions]},{id:'custom',name:'custom',supportsImages:false,resolutionEnabled:true,resolutions:[1024]});
+test('model catalog and inline drafts stay in custom settings and validate before saving',async()=>{
+  const app=harness((p,body)=>p.endsWith('models')?{models:['m1','m2']}:body||cfg);
+  const settings=settingsView(app);settings();await tick();
+  const first=connectionOf(settings());first.props.toggle();
+  const mount=app.mount(first.type),render=()=>mount(connectionOf(settings()).props);
+  const details=()=>nodes(render(),'details')[0];
+  details().props.onToggle({currentTarget:{open:true}});
+  enter(fieldControl(render(),'API URL'),'https://changed.invalid');
+  assert.equal(details().props.open,true);
+  assert.ok(btn(details(),'Fetch models'));
+  await click(render,'Fetch models');assert.equal(app.calls.at(-1).body.id,'c');
+  assert.equal(connectionOf(settings()).props.c.models.length,0);
+  btn(nodes(render(),'dialog')[0].props.footer,'Cancel').props.onClick();
+  assert.ok(btn(details(),'Add model'));
+  const ids=()=>nodes(render(),'input').filter(n=>n.props['aria-label']?.startsWith('Model ID '));
+  const rows=()=>nodes(render(),'div').filter(n=>n.props['data-row-key']);
+  click(render,'Add model');
+  assert.equal(ids()[0].props.value,'');assert.equal(ids()[0].props.autoFocus,true);
+  assert.equal(ids()[0].props['aria-invalid'],true);
+  assert.equal(btn(settings(),'Save settings').props.disabled,true);
+  const key=rows()[0].props.key;
+  enter(ids()[0],' custom ');
+  assert.equal(rows()[0].props.key,key);
+  click(render,'Add model');click(render,'Add model');
+  assert.equal(new Set(rows().map(row=>row.props.key)).size,3);
+  enter(ids()[1],'custom');
+  assert.equal(ids()[0].props['aria-invalid'],true);
+  assert.equal(ids()[1].props['aria-invalid'],true);
+  findButton(render(),'Delete model 2').props.onClick();
+  assert.deepEqual(ids().map(id=>id.props.value),[' custom ','']);
+  findButton(render(),'Delete model 2').props.onClick();
+  assert.equal(btn(settings(),'Save settings').props.disabled,false);
+  await click(settings,'Save settings');
+  assert.equal(app.calls.at(-1).body.connections[0].models[0].id,'custom');
 });
 test('workflow discovery and selection store relative path, tiers and workflow folder',async()=>{
   const candidate={id:'flow-a',name:'Portrait',path:'portraits/Portrait.json'};
@@ -201,7 +230,7 @@ test('row supports drag, keyboard order and independent image and resolution cap
   const c=connectionOf(settings());let result;const render=app.mount(c.type,{...c.props,editing:true,update:p=>{result=p;}});
   const handles=nodes(render(),'button').filter(n=>n.props.draggable);handles[1].props.onKeyDown({key:'ArrowUp',preventDefault(){},stopPropagation(){}});assert.deepEqual([...result.models].map(m=>m.id),['b','a']);
   handles[0].props.onDragStart({dataTransfer:{setData(){}},currentTarget:{closest:()=>({})}});
-  const target=nodes(render(),'div').find(n=>n.props.onDrop&&n.props['data-row-key']==='b');
+  const target=nodes(render(),'div').find(n=>n.props.onDrop&&nodes(n,'input').some(input=>input.props.value==='b'));
   target.props.onDrop({preventDefault(){},currentTarget:{getBoundingClientRect:()=>({top:0,height:10})},clientY:9});assert.deepEqual([...result.models].map(m=>m.id),['b','a']);
   nodes(render(),'button').find(b=>b.props['aria-label']==='Model options 1').props.onClick({currentTarget:{focus(){}}});
   const rowA=()=>result.models.find(m=>m.id==='a');
@@ -215,13 +244,17 @@ test('row supports drag, keyboard order and independent image and resolution cap
 test('background card unwraps completed task and uses session-scoped image URL',async()=>{const app=harness(()=>({task:{task_id:'t1',status:'completed',images:[{attachmentId:'a1'}]}})),card=app.mount(app.slots.get('imagen_generate'),{sessionId:'s',block:{content:[],meta:{task_id:'t1',status:'running'}}});card();await tick();assert.equal(app.calls[0].path,'./api/imagen/task?session=s&id=t1');assert.equal(nodes(card(),'img')[0].props.src,'./api/imagen/image?session=s&id=t1&attachment=a1');});
 
 test('provider edit toggles one editor at a time and drafts may be revealed without loading a saved key',async()=>{
-  const app=harness(()=>({...cfg,connections:[{...cfg.connections[0],hasKey:true}]}));
+  const app=harness(()=>({...cfg,connections:[{...cfg.connections[0],hasKey:true,keyPreview:'12345678••••1234'}]}));
   const page=settingsView(app);page();await tick();
   const first=connectionOf(page()),row=app.mount(first.type,first.props);
   assert.equal(nodes(row(),'input').length,0);
   btn(row(),'Edit').props.onClick();const edited=connectionOf(page());
   const key=tree=>nodes(tree,'input').find(n=>n.props.autoComplete==='new-password');
-  const masked=key(row(edited.props));assert.equal(masked.props.value,'');assert.equal(masked.props.placeholder,'••••••••');
+  const masked=key(row(edited.props));assert.equal(masked.props.value,'');assert.equal(masked.props.placeholder,'12345678••••1234');
+  assert.equal(nodes(row(edited.props),'button').some(b=>b.props['aria-label']==='Show key'),false);
+  await click(page,'Save settings');
+  assert.equal('keyPreview' in app.calls.at(-1).body.connections[0],false);
+  assert.equal('apiKey' in app.calls.at(-1).body.connections[0],false);
   enter(masked,'unsaved');const draft=connectionOf(page());const opened=row(draft.props);
   nodes(opened,'button').find(b=>b.props['aria-label']==='Show key').props.onClick();assert.equal(key(row(draft.props)).props.type,'text');
   nodes(page(),'button').find(b=>b.props['aria-label']==='Edit ComfyUI').props.onClick();assert.equal(connectionOf(page()).props.editing,false);
