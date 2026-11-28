@@ -1,6 +1,5 @@
 import { createTaskStore, projectTask } from './tasks.mjs';
-import { createConfiguration, defaults, loadKreaGraph } from './config.mjs';
-import { isDeepStrictEqual } from 'node:util';
+import { createConfiguration } from './config.mjs';
 
 import { discoverWorkflows } from './workflows.mjs';
 
@@ -68,17 +67,4 @@ export function installApi(ctx, config, onSave, taskStore = createTaskStore()) {
     attachTools(value) { toolApi = value; },
     dispose() { for (const dispose of routes.splice(0)) dispose(); },
   };
-}
-
-export async function applySavedDefaults(config) {
-  const clean = defaults(config);
-  // Older versions could save the bundled example along with unrelated settings.
-  const isBundledExample = flow => flow.id === 'krea-2' && !flow.path && flow.krea &&
-    flow.name === 'Krea 2 Turbo' && flow.url === 'http://127.0.0.1:8188';
-  if (clean.workflows.some(isBundledExample)) {
-    const bundledGraph = await loadKreaGraph();
-    clean.workflows = clean.workflows.filter(flow =>
-      !isBundledExample(flow) || !isDeepStrictEqual(flow.graph, bundledGraph));
-  }
-  return clean;
 }

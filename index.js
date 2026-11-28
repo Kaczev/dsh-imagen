@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { Config } from './host/config.mjs';
-import { installApi, applySavedDefaults } from './host/api.mjs';
+import { Config, validateConfig } from './host/config.mjs';
+import { installApi } from './host/api.mjs';
 import { installTools } from './host/tools.mjs';
 import { generate } from './providers/generate.mjs';
 
@@ -17,8 +17,8 @@ function skill(name) {
   return { name, description, content, path, source: 'runtime', resourceBase: { kind: 'directory', path: fileURLToPath(directory) } };
 }
 
-export async function apply(ctx, rawConfig) {
-  const config = await applySavedDefaults(rawConfig.get?.() ?? rawConfig);
+export function apply(ctx, rawConfig) {
+  const config = validateConfig(rawConfig.get());
   const imagen = skill('imagen');
   ctx.effect(() => ctx.skills.register(imagen));
   let removeKrea;

@@ -41,7 +41,7 @@ function harness(handler, language = 'en'){
 }
 function nodes(n,type){return !n||typeof n!=='object'?[]:[...(n.type===type?[n]:[]),...(n.children||[]).flatMap(c=>nodes(c,type))];}
 function btn(n,label){return nodes(n,'button').find(b=>b.children[0]===label);}
-const cfg={connections:[{id:'c',url:'https://test.invalid',models:[],name:'C'}],workflows:[{id:'w',name:'Flow',graph:{},bindings:{},sizes:{}}]};
+const cfg={connections:[{id:'c',url:'https://test.invalid',models:[],name:'C'}],workflows:[{id:'w',name:'Flow',graph:{},bindings:{},resolutions:[1024]}]};
 test('Chinese plugin detail opens the connection and workflow settings', async () => {
   const app = harness(() => cfg, 'zh');
   const key = '@local/dsh-imagen';
