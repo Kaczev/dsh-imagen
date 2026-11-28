@@ -1,4 +1,4 @@
 - insert:
     - id: dsh-imagen
-      name: '@local/dsh-imagen'
+      name: dsh-imagen
       config: {}

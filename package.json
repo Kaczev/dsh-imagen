@@ -1,7 +1,12 @@
 {
-  "name": "@local/dsh-imagen",
+  "name": "dsh-imagen",
   "version": "1.0.0",
-  "private": true,
+  "description": "Generate and edit images with OpenAI-compatible APIs or configured ComfyUI workflows.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Kaczev/dsh-imagen.git"
+  },
   "type": "module",
   "exports": {
     ".": "./index.js",

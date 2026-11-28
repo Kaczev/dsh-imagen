@@ -1,6 +1,6 @@
-window.__ModuleLoader__.load({id:'@local/dsh-imagen',factory(require){
+window.__ModuleLoader__.load({id:'dsh-imagen',factory(require){
   const R=require('react'), h=R.createElement, {createPortal}=require('react-dom');
-  const pkg='@local/dsh-imagen', base='./api/imagen/';
+  const pkg='dsh-imagen', base='./api/imagen/';
   const css=`
     .imn,.imn-menu,.imn-composer{color:var(--dsw-alias-label-primary);font:inherit;min-width:0}
     .imn *,.imn-menu *,.imn-composer *{box-sizing:border-box}

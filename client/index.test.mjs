@@ -27,7 +27,7 @@ function harness(handler, language = 'en'){
       return result instanceof Response?result:{ok:true,json:()=>result};
     },document:{body:{},addEventListener(){},removeEventListener(){}}, Node:class {},Element:class {},HTMLButtonElement:class {},HTMLInputElement:class {},queueMicrotask,URLSearchParams,setTimeout,clearTimeout,crypto
   });
-  assert.equal(descriptor.id,'@local/dsh-imagen');
+  assert.equal(descriptor.id,'dsh-imagen');
   const primitives={useRowDragPreview:()=>({start(){},clear(){return true;}}),Checkbox:'checkbox',Tooltip:'tooltip',IconPlusOutlineRegular:'svg',MenuSurface:'div',MenuGroup:'menu-group',Input:'input',IconCheckOutlineRegular:'svg',IconChevronRightOutlineRegular:'svg',IconChevronDownOutlineRegular:'svg',IconCloseFillRegular:'svg',Modal:'dialog',Button:'button',Switch:'switch',IconDragHandleOutlineRegular:'svg',IconTrashOutlineRegular:'svg',isMobileDevice:()=>false,rankByName:(rows,q)=>rows.filter(row=>row.name.toLowerCase().includes(q.toLowerCase()))};
   const plugin=descriptor.factory(id=>{if(id==='@deepseek-ai/dsh-client-ui-primitives')return primitives;if(id==='react-dom')return {createPortal:view=>view};assert.equal(id,'react');return react;});
   plugin.apply({locale:{getLocale:()=>({active:language}),resolveText:labels=>labels[language]},slots:{
@@ -44,7 +44,7 @@ function btn(n,label){return nodes(n,'button').find(b=>b.children[0]===label);}
 const cfg={connections:[{id:'c',url:'https://test.invalid',models:[],name:'C'}],workflows:[{id:'w',name:'Flow',graph:{},bindings:{},resolutions:[1024]}]};
 test('Chinese plugin detail opens the connection and workflow settings', async () => {
   const app = harness(() => cfg, 'zh');
-  const key = '@local/dsh-imagen';
+  const key = 'dsh-imagen';
   assert.equal(app.registrations.get(key).name, 'plugins.bundle.config');
   const render = app.mount(app.slots.get(key));
   assert.deepEqual(render().children, ['正在读取配置…']);
@@ -59,7 +59,7 @@ const catalog={id:'comfy:a',resolution:4096,options:[{id:'comfy:a',kind:'comfy',
 const trigger=tree=>nodes(tree,'button').find(b=>b.props['aria-haspopup']==='menu');
 const click=(render,label)=>{const tree=render();return (btn(tree,label)||nodes(tree,'button').find(b=>b.props.title===label)).props.onClick();};
 const show=(render,pane)=>{trigger(render()).props.onClick();if(pane)click(render,pane);};
-const settingsView=app=>app.mount(app.slots.get('@local/dsh-imagen'));
+const settingsView=app=>app.mount(app.slots.get('dsh-imagen'));
 const connectionOf=page=>nodes(page,'ul')[0].children.find(c=>typeof c?.type==='function');
 const fieldControl=(page,name)=>nodes(page,'label').find(n=>n.children[0]===name||n.children[1]===name).children.find(n=>n.type==='input');
 const enter=(control,value)=>control.props.onChange({target:{value}});
