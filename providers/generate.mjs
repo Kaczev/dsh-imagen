@@ -19,18 +19,26 @@ export async function listModels(url, key) {
   if (!Array.isArray(data)) throw Error('Expected an OpenAI-compatible model list.');
   return [...new Set(data.map(item => item.id).filter(id => typeof id === 'string'))];
 }
-export function pixels(tier, ratio) {
-  const target = { '1K': 1024, '2K': 2048, '4K': 4096 }[tier || '1K'];
-  const [w, h] = (ratio || '1:1').split(':').map(Number);
-  // Match the familiar 1024x1536 portrait and 1536x1024 landscape image sizes.
-  const scale = target / Math.min(w, h);
-  return [w, h].map(x => Math.max(16, Math.round(x * scale / 16) * 16));
+export function pixels(edge, ratio = '1:1') {
+  if (!Number.isSafeInteger(edge) || edge <= 0) throw Error('Resolution must be a positive safe integer.');
+  if (typeof ratio !== 'string' || !/^[1-9]\d*:[1-9]\d*$/.test(ratio)) throw Error('Expected a positive W:H aspect ratio.');
+  const parts = ratio.split(':').map(Number);
+  if (!parts.every(Number.isSafeInteger)) throw Error('Aspect ratio components must be safe integers.');
+  // Round to the nearest 16 without losing precision in edge * part at large ratios.
+  const short = BigInt(Math.min(...parts));
+  return parts.map(part => {
+    const units = (BigInt(edge) * BigInt(part) + 8n * short) / (16n * short);
+    const aligned = Number((units || 1n) * 16n);
+    if (!Number.isSafeInteger(aligned)) throw Error('Image dimensions exceed the safe integer range.');
+    return aligned;
+  });
 }
 async function apiGenerate(s, a, { signal }, attachments) {
   const refs = a.images || [];
   const route = refs.length ? 'edits' : 'generations';
   const args = { model: s.modelId, prompt: a.prompt, n: a.count };
-  if (a.resolution || a.aspect_ratio) args.size = pixels(a.resolution, a.aspect_ratio).join('x');
+  const edge = a.resolution === undefined ? s.resolution : a.resolution;
+  if (edge !== undefined || a.aspect_ratio !== undefined) args.size = pixels(edge === undefined ? 1024 : edge, a.aspect_ratio).join('x');
   const headers = auth(s.apiKey);
   let body;
   if (refs.length) {
@@ -86,29 +94,23 @@ export async function prepareWorkflow(s, a, signal) {
   const compiled = s.path ? await importedGraph(s, endpoint(s.url), signal) : {graph:structuredClone(s.graph), bindings:s.bindings};
   const {graph, bindings} = compiled;
   bind(graph, bindings.prompt, a.prompt);
-  const tier = a.resolution || s.resolution || s.resolutions[0];
+  const edge = a.resolution === undefined ? s.resolution ?? s.resolutions?.[0] : a.resolution;
+  const saved = slot => { const [id,key] = slot.split('.'); return graph[id].inputs[key]; };
   if (s.path && bindings.megapixels) {
-    bind(graph, bindings.megapixels, {'1K':1,'2K':4,'4K':16}[tier]);
-    if (a.aspect_ratio) {
-      const value = bindings.ratioValues ? bindings.ratioValues[a.aspect_ratio] : a.aspect_ratio;
-      if (!value || !bindings.ratio) throw Error(`The workflow does not support aspect ratio ${a.aspect_ratio}.`);
-      bind(graph, bindings.ratio, value);
-    }
+    const ratio = a.aspect_ratio === undefined
+      ? Object.keys(bindings.ratioValues).find(key => bindings.ratioValues[key] === saved(bindings.ratio))
+      : a.aspect_ratio;
+    if (!Object.hasOwn(bindings.ratioValues, ratio)) throw Error(`The workflow does not support aspect ratio ${ratio ?? saved(bindings.ratio)}.`);
+    const [width, height] = pixels(edge, ratio);
+    bind(graph, bindings.ratio, bindings.ratioValues[ratio]);
+    // ComfyUI's ResolutionSelector uses 1024² pixels per megapixel and applies its own multiple.
+    bind(graph, bindings.megapixels, width * height / (1024 ** 2));
   } else {
-    let size;
-    if (s.path) {
-      if (!bindings.width || !bindings.height) throw Error('Cannot identify the workflow’s resolution controls.');
-      const saved = slot => { const [id,key] = slot.split('.'); return Number(graph[id].inputs[key]); };
-      const [w,h] = a.aspect_ratio ? a.aspect_ratio.split(':').map(Number) : [saved(bindings.width),saved(bindings.height)];
-      const edge = {'1K':1024,'2K':2048,'4K':4096}[tier];
-      const factor = edge / Math.sqrt(w * h);
-      size = [w,h].map(n => Math.max(8,Math.round(n * factor / 8) * 8));
-    } else {
-      const shapes = s.sizes[tier];
-      size = shapes?.[a.aspect_ratio || Object.keys(shapes || {})[0]];
-    }
-    if (!size || !size.every(Number.isFinite)) throw Error('This workflow has no size for the selected resolution and ratio.');
-    bind(graph,bindings.width,size[0]); bind(graph,bindings.height,size[1]);
+    if (!bindings.width || !bindings.height) throw Error('Cannot identify the workflow’s resolution controls.');
+    const ratio = a.aspect_ratio === undefined ? `${saved(bindings.width)}:${saved(bindings.height)}` : a.aspect_ratio;
+    const [width, height] = pixels(edge, ratio);
+    bind(graph, bindings.width, width);
+    bind(graph, bindings.height, height);
   }
   return compiled;
 }

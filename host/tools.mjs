@@ -1,3 +1,4 @@
+import { pixels } from '../providers/generate.mjs';
 import { randomUUID } from 'node:crypto';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { renderSkillContent } from '@deepseek-ai/dsh-skill';
@@ -25,23 +26,22 @@ async function vision(ctx, agent, signal) {
 function parameters(s) {
   return {
     prompt:{type:'string',required:true,description:'Image to create or changes to make.'},
-    ...(s.supportsImages ? {images:{type:'array',items:{type:'string'},description:'Input attachment IDs in reference order. Omit to use the sole image in the current message.'}}:{}),
-    ...(s.resolutionEnabled !== false && s.resolutions?.length ? {resolution:{type:'string',enum:s.resolutions,default:s.resolution,description:'Output resolution tier. Omit to use the current selection.'}}:{}),
-    ...(s.ratios?.length ? {aspect_ratio:{type:'string',enum:s.ratios,description:'Output width-to-height ratio.'}}:{}),
+    ...(s.supportsImages ? {images:{type:'array',items:{type:'string'},description:'Input attachment IDs in reference order. Omit for generation without reference images.'}}:{}),
+    ...(s.resolutionEnabled !== false && s.resolutions?.length ? {resolution:{type:'integer',default:s.resolution,description:'Target short edge in pixels, as a positive integer.'}}:{}),
+    aspect_ratio:{type:'string',description:'Width-to-height ratio (W:H).'},
     count:{type:'integer',enum:[1,2,3,4],default:2,description:'Number of images to return.'},
   };
 }
 
 function inputs(agent, ids, store) {
+  if (!ids?.length) return [];
   const available = new Map(), history = agent.session.deriveMessages();
-  let current = [];
   for (const message of history) {
     const refs = (message.content ?? []).filter(b=>b.type==='image' && b.attachment).map(b=>b.attachment);
     for (const ref of refs) available.set(ref.attachmentId,ref);
-    if (message.role==='user' && message.source?.kind==='user') current=refs;
   }
   for (const task of store.list(sessionId(agent))) for (const ref of task.images ?? []) available.set(ref.attachmentId,ref);
-  return ids === undefined ? (current.length===1 ? current : []) : ids.map(id=>{
+  return ids.map(id=>{
     const ref=available.get(id);
     if (!ref) throw Error(`Image attachment ${id} is not present in this conversation.`);
     return ref;
@@ -92,6 +92,9 @@ export function installTools(ctx,{getSelection,generate,skills,taskStore,getTask
       if (exec.agent!==agent) throw Error('Wrong conversation.');
       const fields=parameters(s);
       if (!args.prompt.trim() || Object.keys(args).some(k=>!Object.hasOwn(fields,k))) throw Error('Unsupported or empty image request.');
+      if (Object.hasOwn(args, 'resolution') && (!Number.isSafeInteger(args.resolution) || args.resolution <= 0)) throw Error('Resolution must be a positive integer.');
+      if (Object.hasOwn(args, 'aspect_ratio') && (typeof args.aspect_ratio !== 'string' || !/^[1-9]\d*:[1-9]\d*$/.test(args.aspect_ratio))) throw Error('Expected a positive W:H aspect ratio.');
+      pixels(args.resolution ?? s.resolution, args.aspect_ratio);
       exec.signal.throwIfAborted();
       const sid=sessionId(agent), id=randomUUID(), controller=new AbortController();
       const images=s.supportsImages?inputs(agent,args.images,store):[];

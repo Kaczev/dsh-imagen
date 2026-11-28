@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { discoverWorkflows, loadWorkflowCanvas } from '../host/workflows.mjs';
-import { generate } from './generate.mjs';
+import { generate, prepareWorkflow } from './generate.mjs';
 
 test('a normal canvas can be discovered and submitted with a one-call resolution override', async t => {
   const folder = await mkdtemp(path.join(os.tmpdir(), 'imagen-canvas-'));
@@ -13,7 +13,7 @@ test('a normal canvas can be discovered and submitted with a one-call resolution
   const dir = path.join(folder, 'user/default/workflows');
   await mkdir(dir, { recursive:true });
   const canvas = {
-    nodes:[{id:1,type:'Draw',widgets_values:['old',1024,1024]}, {id:2,type:'SaveImage',inputs:[{name:'images',link:1}],widgets_values:['Imagen']}],
+    nodes:[{id:1,type:'Draw',widgets_values:['old',800,1200]}, {id:2,type:'SaveImage',inputs:[{name:'images',link:1}],widgets_values:['Imagen']}],
     links:[[1,1,0,2,0,'IMAGE']],
   };
   await writeFile(path.join(dir, 'Portrait.json'), JSON.stringify(canvas));
@@ -34,12 +34,26 @@ test('a normal canvas can be discovered and submitted with a one-call resolution
   });
   await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
   t.after(() => server.close());
-  const selected={...found[0],kind:'comfy',workflowFolder:folder,url:`http://127.0.0.1:${server.address().port}`,resolution:'1K'};
-  for (const overrides of [{resolution:'2K'},{}]) {
+  const selected={...found[0],kind:'comfy',workflowFolder:folder,url:`http://127.0.0.1:${server.address().port}`,resolution:768};
+  for (const overrides of [{resolution:640,aspect_ratio:'7:4'},{}]) {
     const images=await generate(selected,{prompt:'portrait',count:1,...overrides},{signal:AbortSignal.timeout(4000)},{saveImages:async x=>x});
     assert.deepEqual(images[0].data,png);
   }
-  assert.deepEqual(submissions.map(g=>g[1].inputs.width),[2048,1024]);
+  assert.deepEqual(submissions.map(g=>[g[1].inputs.width,g[1].inputs.height]),[[1120,640],[768,1152]]);
   assert.equal(submissions[0][1].inputs.prompt,'portrait');
   assert.deepEqual(await loadWorkflowCanvas(folder,'Portrait.json'),canvas);
+
+  const labels = ['1:1 (Square)', '2:3 (Portrait)'];
+  info.ResolutionSelector = {input:{required:{aspect_ratio:[labels],megapixels:['FLOAT'],multiple:['INT']}},output_name:['width','height']};
+  canvas.nodes.push({id:3,type:'ResolutionSelector',widgets_values:[labels[1],1,8]});
+  canvas.nodes[0].inputs = [{name:'width',link:2,widget:{name:'width'}},{name:'height',link:3,widget:{name:'height'}}];
+  canvas.links.push([2,3,0,1,0,'INT'],[3,3,1,1,1,'INT']);
+  await writeFile(path.join(dir,'Selector.json'), JSON.stringify(canvas));
+  const selector = {...selected,path:'Selector.json',resolution:1024};
+  for (const [args,label,area] of [[{},labels[1],1.5],[{resolution:768,aspect_ratio:'1:1'},labels[0],0.5625]]) {
+    const {graph} = await prepareWorkflow(selector,{prompt:'test',...args});
+    assert.deepEqual({...graph[3].inputs},{aspect_ratio:label,megapixels:area,multiple:8});
+    assert.deepEqual(graph[1].inputs.width,['3',0]);
+  }
+  await assert.rejects(prepareWorkflow(selector,{prompt:'test',aspect_ratio:'7:4'}), /does not support aspect ratio/);
 });

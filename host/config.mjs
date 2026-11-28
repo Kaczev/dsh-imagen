@@ -7,13 +7,26 @@ import { endpoint, listModels } from '../providers/generate.mjs';
 import { workflowId, validPath } from './workflows.mjs';
 const presetRatios = ['1:1','4:3','3:4','3:2','2:3','16:9','9:16','21:9'];
 const CREDENTIAL_SCOPE = 'dsh-imagen';
+const legacyEdges = new Map([['1K', 1024], ['2K', 2048], ['4K', 4096]]);
+const presetSchema = Schema.array(Schema.union([Schema.number().min(1).step(1), ...legacyEdges.keys()]));
+
+function presets(row) {
+  const keys = Object.keys(row.sizes || {});
+  const values = row.resolutions ?? (keys.length ? keys.map(k => legacyEdges.get(k) ?? Number(k)) : [1024]);
+  if (!Array.isArray(values) || !values.length) throw Error('Enter at least one resolution preset.');
+  const edges = values.map(value => legacyEdges.get(value) ?? value);
+  if (edges.some(n => !Number.isSafeInteger(n) || n <= 0)) throw Error('Resolution presets must be positive whole pixel counts.');
+  if (new Set(edges).size !== edges.length) throw Error('Each resolution preset must be unique.');
+  return edges;
+}
+
 export const Config = Schema.object({
   connections: Schema.array(Schema.object({
     id: Schema.string().pattern(/^[a-z0-9][a-z0-9-]{0,63}$/),
     name: Schema.string(), url: Schema.string(),
     models: Schema.array(Schema.object({
       id: Schema.string(), name: Schema.string(),
-      resolutions: Schema.array(Schema.string()), ratios: Schema.array(Schema.string()),
+      resolutions: presetSchema, ratios: Schema.array(Schema.string()),
       supportsImages: Schema.boolean().default(false), resolutionEnabled: Schema.boolean().default(true),
     })),
   })).default([]),
@@ -22,7 +35,7 @@ export const Config = Schema.object({
   workflows: Schema.array(Schema.object({
     id: Schema.string().pattern(/^[a-z0-9][a-z0-9-]{0,63}$/), name: Schema.string(), url: Schema.string(),
     supportsImages: Schema.boolean(), resolutionEnabled: Schema.boolean().default(true),
-    path: Schema.string(), resolutions: Schema.array(Schema.string()),
+    path: Schema.string(), resolutions: presetSchema,
     graph: Schema.object({}).loose(), bindings: Schema.object({}).loose(), sizes: Schema.object({}).loose(),
     krea: Schema.boolean().default(false),
   })).default([]),
@@ -34,8 +47,8 @@ export function defaults(config = {}) {
   return {
     configured: config.configured === true,
     workflowFolder: config.workflowFolder || '',
-    connections: Array.isArray(config.connections) ? config.connections : [],
-    workflows: Array.isArray(config.workflows) ? config.workflows : [],
+    connections: Array.isArray(config.connections) ? config.connections.map(c => ({...c, models:(c.models || []).map(m => ({...m, resolutions:presets(m)}))})) : [],
+    workflows: Array.isArray(config.workflows) ? config.workflows.map(w => ({...w, resolutions:presets(w)})) : [],
     kreaEnabled: config.kreaEnabled === true,
     background: config.background === true,
   };
@@ -48,9 +61,8 @@ export function validateConfig(input) {
     const url = endpoint(item.url);
     const models = (item.models || []).map(model => {
       if (typeof model.id !== 'string' || !model.id.trim()) throw Error('Every model needs an id.');
-      const resolutions = [...new Set((model.resolutions || ['1K']).filter(x => ['1K', '2K', '4K'].includes(x)))];
+      const resolutions = presets(model);
       const ratios = [...presetRatios];
-      if (!resolutions.length || !ratios.length) throw Error(`Model ${model.id} needs at least one resolution and aspect ratio.`);
       return { id: model.id, name: String(model.name || model.id), resolutions, ratios, resolutionEnabled: model.resolutionEnabled !== false, supportsImages: model.supportsImages === true };
     });
     return { id: item.id, name: item.name, url, models };
@@ -59,31 +71,20 @@ export function validateConfig(input) {
     if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(item.id || '') || typeof item.name !== 'string') throw Error('Each workflow needs a valid id and name.');
     if (item.path) {
       if (!input.workflowFolder || !validPath(item.path) || item.id !== workflowId(item.path)) throw Error('Invalid saved workflow source.');
-      const resolutions = [...new Set(item.resolutions || ['1K'])];
-      if (!resolutions.length || resolutions.some(t => !['1K','2K','4K'].includes(t))) throw Error('Select a supported workflow resolution.');
+      const resolutions = presets(item);
       return {id:item.id, name:item.name, path:item.path, resolutions, resolutionEnabled:item.resolutionEnabled !== false, supportsImages:false};
     }
     const url = endpoint(item.url);
     const graph = typeof item.graph === 'string' ? JSON.parse(item.graph) : item.graph;
     if (!graph || typeof graph !== 'object' || Array.isArray(graph)) throw Error(`Workflow ${item.name} needs a prompt graph object.`);
     if (!item.bindings || !item.sizes || typeof item.sizes !== 'object') throw Error(`Workflow ${item.name} needs bindings and sizes.`);
-    const resolutions = Object.keys(item.sizes).filter(tier => ['1K', '2K', '4K'].includes(tier) && item.sizes[tier] && typeof item.sizes[tier] === 'object');
-    if (!resolutions.length) throw Error(`Workflow ${item.name} needs at least one supported resolution.`);
-    for (const [tier, ratios] of Object.entries(item.sizes)) {
-      if (!['1K', '2K', '4K'].includes(tier)) continue;
+    const enabled = presets(item);
+    const sizes = item.sizes;
+    for (const [tier, ratios] of Object.entries(sizes)) {
+      if (!ratios || typeof ratios !== 'object' || Array.isArray(ratios)) throw Error(`Invalid size table ${tier} in ${item.name}.`);
       for (const [ratio, size] of Object.entries(ratios)) {
-        if (!/^\d+:\d+$/.test(ratio) || !Array.isArray(size) || size.length !== 2 || size.some(n => !Number.isInteger(n) || n < 64 || n > 8192)) throw Error(`Invalid ${tier} size ${ratio} in ${item.name}.`);
+        if (!/^[1-9]\d*:[1-9]\d*$/.test(ratio) || !Array.isArray(size) || size.length !== 2 || size.some(n => !Number.isInteger(n) || n < 64 || n > 8192)) throw Error(`Invalid ${tier} size ${ratio} in ${item.name}.`);
       }
-    }
-    const enabled = [...new Set(item.resolutions ?? resolutions)];
-    if (!enabled.length || enabled.some(tier => !['1K','2K','4K'].includes(tier))) throw Error('Select a supported workflow resolution.');
-    const sizes = {...item.sizes};
-    for (const tier of enabled) {
-      if (sizes[tier]) continue;
-      const base = resolutions[0];
-      const scale = parseInt(tier) / parseInt(base);
-      sizes[tier] = Object.fromEntries(Object.entries(sizes[base]).map(([ratio, size]) => [ratio, size.map(value => Math.max(8, Math.round(value * scale / 8) * 8))]));
-      if (Object.values(sizes[tier]).flat().some(value => value > 8192)) throw Error(`Workflow ${item.name} exceeds the supported image size at ${tier}.`);
     }
     return { id: item.id, name: item.name, url, graph, bindings: item.bindings, sizes, resolutions:enabled, resolutionEnabled:item.resolutionEnabled !== false, supportsImages:item.supportsImages !== false && Boolean(item.bindings.images?.length), krea: item.krea === true };
   });

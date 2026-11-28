@@ -15,7 +15,7 @@ const skill={name:'imagen',content:'instructions',resourceBase:{kind:'directory'
 function fixture({background=false,vision=true,waitMs=1000}={}) {
   const definitions=new Map(),events=new Map(),calls=[],notices=[];
   let complete,fail;
-  const s={id:'api',name:'image',supportsImages:true,resolutions:['1K'],ratios:['1:1'],resolution:'1K',background};
+  const s={id:'api',name:'image',supportsImages:true,resolutions:[1024],ratios:['1:1'],resolution:1024,background};
   const agent={id:'session',status:'idle',session:{id:'session',deriveMessages:()=>[{role:'user',source:{kind:'user'},content:[{type:'image',attachment:ref}]}]},model:{current:()=>({provider:'test',model:'chat'})},followup:m=>notices.push(m),inject:m=>notices.push(m),ctx:{tools:{register(d,o){definitions.set(d.name,{d,o});return ()=>definitions.delete(d.name);}}}};
   const ctx={on(e,f){events.set(e,f);return ()=>events.delete(e);},agents:{get:id=>id==='session'?agent:undefined},get:()=>({resolveModelInfo:async()=>({inputModalities:vision?['image']:['text']})})};
   const api=installTools(ctx,{skills:{imagen:skill},getSelection:()=>s.id==='off'?undefined:s,waitMs,generate:(selection,args,opts)=>new Promise((res,rej)=>{calls.push({selection,args,opts});complete=res;fail=rej;opts.signal.addEventListener('abort',()=>rej(Error('cancelled')));})});
@@ -37,43 +37,45 @@ test('turning generation off removes its tool on the next message and preserves 
   f.claim();
   assert.equal(f.definitions.has('imagen_generate'), true);
 });
-test('skill provenance and snapshot: changing selection cannot change the advertised enum or execution for this message',async()=>{
+test('skill provenance and snapshot: changing selection cannot change the advertised default or execution for this message',async()=>{
   const f=fixture();f.claim();f.load({...skill,provider:'other'});assert.equal(f.definitions.size,0);f.load();assert.equal(f.definitions.size,2);
   const d=f.definitions.get('imagen_generate').d;
   const props=d.parameters.properties??d.parameters;
-  assert.deepEqual(props.resolution.enum,['1K']);assert.deepEqual(props.count.enum,[1,2,3,4]);
-  f.s.resolutions=['4K'];f.s.resolution='4K';const {p}=f.run();await flush();assert.equal(f.calls[0].selection.resolution,'1K');assert.deepEqual(f.calls[0].args.images,[ref]);assert.equal(f.calls[0].args.count,2);
+  assert.equal(props.resolution.type,'integer');assert.equal(props.resolution.enum,undefined);assert.equal(props.resolution.default,1024);assert.equal(props.aspect_ratio.enum,undefined);assert.deepEqual(props.count.enum,[1,2,3,4]);
+  f.s.resolutions=[4096];f.s.resolution=4096;const {p}=f.run();await flush();assert.equal(f.calls[0].selection.resolution,1024);assert.deepEqual(f.calls[0].args.images,[]);assert.equal(f.calls[0].args.count,2);
   f.finish();const value=await p;assert.equal(value.status,'completed');assert.equal(d.output.render({},value).filter(b=>b.type==='image').length,2);assert.equal(f.notices.length,0);
-  f.claim();const next=f.definitions.get('imagen_generate').d.parameters;assert.deepEqual((next.properties??next).resolution.enum,['4K']);
+  f.claim();const next=f.definitions.get('imagen_generate').d.parameters;assert.equal((next.properties??next).resolution.default,4096);
 });
 test('menu selection is the advertised default and a single-call override stays local', async () => {
   const f = fixture();
-  Object.assign(f.s, { resolutions:['1K','2K'], resolution:'1K' });
+  Object.assign(f.s, { resolutions:[1024,2048], resolution:1024 });
   f.claim(); f.load();
   const tool = f.definitions.get('imagen_generate').d;
-  assert.equal((tool.parameters.properties ?? tool.parameters).resolution.default, '1K');
-  const result = tool.execute({prompt:'portrait', resolution:'2K'}, {agent:f.agent,signal:new AbortController().signal});
+  assert.equal((tool.parameters.properties ?? tool.parameters).resolution.default, 1024);
+  const result = tool.execute({prompt:'portrait', resolution:1232, aspect_ratio:'7:5', images:[ref.attachmentId]},  {agent:f.agent,signal:new AbortController().signal});
   await flush();
-  assert.equal(f.calls[0].args.resolution, '2K');
+  assert.equal(f.calls[0].args.resolution, 1232);
+  assert.equal(f.calls[0].args.aspect_ratio, '7:5');
+  assert.deepEqual(f.calls[0].args.images, [ref]);
   f.finish(); await result;
   const {p} = f.run(); await flush();
-  assert.equal(f.calls[1].args.resolution, '1K');
+  assert.equal(f.calls[1].args.resolution, 1024);
   f.finish(); await p;
 });
 test('disabled capabilities omit the tool fields, reject overrides and keep the configured baseline', async () => {
   const f = fixture();
-  Object.assign(f.s, {resolutionEnabled:false, supportsImages:false, resolution:'2K', resolutions:['2K','4K']});
+  Object.assign(f.s, {resolutionEnabled:false, supportsImages:false, resolution:2048, resolutions:[2048,4096]});
   f.claim(); f.load();
   const tool = f.definitions.get('imagen_generate').d;
   const fields = tool.parameters.properties ?? tool.parameters;
   assert.equal(fields.resolution, undefined);
   assert.equal(fields.images, undefined);
-  for (const arg of [{resolution:'4K'},{images:['test']}]) {
+  for (const arg of [{resolution:4096},{images:['test']}]) {
     await assert.rejects(tool.execute({prompt:'test',...arg},{agent:f.agent,signal:new AbortController().signal}), /Unsupported/);
   }
   const {p} = f.run(); await flush();
   assert.deepEqual(f.calls[0].args.images, []);
-  assert.equal(f.calls[0].args.resolution, '2K');
+  assert.equal(f.calls[0].args.resolution, 2048);
   f.finish(); await p;
 });
 test('deadline detaches without cancellation; one multi-image wake, no duplicate submission',async()=>{
@@ -84,4 +86,16 @@ test('immediate background cancellation is session-scoped and wakes without inve
 });
 test('text-only chat gets IDs; card still carries images',async()=>{
   const f=fixture({vision:false});f.claim();f.load();const {p}=f.run();await flush();f.finish();const v=await p;const d=f.definitions.get('imagen_generate').d;const content=d.output.render({},v);assert.deepEqual(content.map(x=>x.type),['text']);assert.ok(content[0].text.includes(v.task_id));const card=d.presentResult({prompt:'test'},{content,meta:d.output.presentationMeta({},v)});assert.equal(card.content.filter(x=>x.type==='image').length,2);
+});
+
+test('malformed size overrides fail before dispatch and an empty image list is opt-in', async () => {
+  const f = fixture(); f.claim(); f.load();
+  const execute = args => f.definitions.get('imagen_generate').d.execute({prompt:'test', ...args}, {agent:f.agent, signal:new AbortController().signal});
+  for (const args of [{resolution:0},{resolution:1.5},{resolution:'1024'},{aspect_ratio:''},{aspect_ratio:null},{aspect_ratio:'0:1'},{aspect_ratio:'1:2:3'}]) {
+    await assert.rejects(execute(args));
+  }
+  assert.equal(f.calls.length, 0);
+  const result = execute({images:[]}); await flush();
+  assert.deepEqual(f.calls[0].args.images, []);
+  f.finish(); await result;
 });

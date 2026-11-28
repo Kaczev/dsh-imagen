@@ -1,6 +1,6 @@
 window.__ModuleLoader__.load({id:'@local/dsh-imagen',factory(require){
   const R=require('react'), h=R.createElement, {createPortal}=require('react-dom');
-  const pkg='@local/dsh-imagen', base='./api/imagen/', tiers=['1K','2K','4K'];
+  const pkg='@local/dsh-imagen', base='./api/imagen/';
   const css=`
     .imn,.imn-menu,.imn-composer{color:var(--dsw-alias-label-primary);font:inherit;min-width:0}
     .imn *,.imn-menu *,.imn-composer *{box-sizing:border-box}
@@ -135,24 +135,37 @@ window.__ModuleLoader__.load({id:'@local/dsh-imagen',factory(require){
             h('input',{type:'checkbox',checked:state.checked(c.id),onChange:e=>choose([c],e.target.checked)}),
             h('span',{className:ms('candidateId'),title:c.name||c.id},workflows?(c.path||c.name):c.id))))));
     }
-    const newModel=c=>({id:c.id,name:c.name||c.id,supportsImages:false,resolutionEnabled:true,resolutions:['1K']});
+    const newModel=c=>({id:c.id,name:c.name||c.id,supportsImages:false,resolutionEnabled:true,resolutions:[1024]});
+    const levelsOf = item => item.resolutions ?? [1024];
+    function levelError(levels, index) {
+      const value = Number(levels[index]);
+      if (!/^\d+$/.test(String(levels[index])) || !Number.isSafeInteger(value) || value < 1) {
+        return t('请输入正整数。','Enter a positive whole number.');
+      }
+      return levels.some((other,i)=>i!==index && Number(other)===value)
+        ? t('此尺寸已存在。','This size is already listed.') : '';
+    }
     function resolutionEditor(item, update, position) {
-      const levels = item.resolutions || Object.keys(item.sizes || {});
+      const levels = levelsOf(item);
       const enabled = item.resolutionEnabled !== false;
       const label = t('分辨率','Resolution');
-      const help = t('选择此模型支持的分辨率。关闭后使用首个档位。','Choose the resolutions this model supports. Turning this off uses the first level.');
-      const highest = Math.max(-1, ...levels.map(level=>tiers.indexOf(level)));
-      const next = tiers.find((tier,i)=>i>highest&&!levels.includes(tier)) || tiers.find(tier=>!levels.includes(tier));
+      const shortEdge = t('短边（像素）','Short edge (px)');
+      const help = t('按短边像素数设置档位。关闭后使用第一个档位。','Set presets by short-edge length in pixels. Turning this off uses the first preset.');
       return h('div',{className:ms('modelReasoning'),role:'group','aria-label':label+' '+position},
         h('div',{className:ms('modelReasoningHead')},h('span',{className:ms('modelFieldLabel','modelReasoningLabel')},label,
           h(ui.Tooltip,{label:help,side:'right',delayMs:0,focusDelayMs:0,portal:true,openOnClick:true},h('button',{type:'button',className:ms('helpButton'),'aria-label':help},'?'))),
-          h(ui.Switch,{label:label+' '+position,checked:enabled,onChange:resolutionEnabled=>update({resolutionEnabled,...(resolutionEnabled&&!levels.length?{resolutions:['1K']}:{})})})),
-        enabled && h(R.Fragment,null,levels.length>0 && h('span',{className:ms('modelFieldLabel'),'aria-hidden':true},t('档位','Level')),
-          ...levels.map((level,index)=>h('div',{key:index,className:ms('modelReasoningRow')},
-            h('select',{className:ms('input','selectInput'),value:level,'aria-label':t('档位','Level')+' '+(index+1),onChange:e=>update({resolutions:levels.map((v,i)=>i===index?e.target.value:v)})},
-              ...tiers.filter(tier=>tier===level||!levels.includes(tier)).map(tier=>h('option',{key:tier,value:tier},tier))),
-            h('button',{type:'button',className:ms('iconButton','iconButtonDanger'),'aria-label':t('移除','Remove')+' '+level,title:t('移除档位','Remove level'),disabled:levels.length<2,onClick:()=>update({resolutions:levels.filter(s=>s!==level)})},h(ui.IconTrashOutlineRegular,{size:14})))),
-          h('button',{type:'button',className:ms('addModelButton'),disabled:!next,onClick:()=>update({resolutions:[...levels,next]})},h(ui.IconPlusOutlineRegular,{size:14}),t('添加档位','Add level'))));
+          h(ui.Switch,{label:label+' '+position,checked:enabled,onChange:resolutionEnabled=>update({resolutionEnabled})})),
+        enabled && h(R.Fragment,null,h('span',{className:ms('modelFieldLabel')},shortEdge),
+          ...levels.map((level,index)=>{
+            const error = levelError(levels,index), errorId = `imn-size-error-${position}-${index}`;
+            return h('div',{key:index,className:ms('modelReasoningRow')},
+              h('input',{className:ms('input'),type:'number',inputMode:'numeric',min:1,step:1,value:level,
+                'aria-label':shortEdge+' '+(index+1),'aria-invalid':!!error,'aria-describedby':error?errorId:undefined,
+                onChange:e=>update({resolutions:levels.map((v,i)=>i===index?e.target.value:v)})}),
+              h('button',{type:'button',className:ms('iconButton','iconButtonDanger'),'aria-label':t('移除档位','Remove preset')+' '+(index+1),disabled:levels.length<2,onClick:()=>update({resolutions:levels.filter((_,i)=>i!==index)})},h(ui.IconTrashOutlineRegular,{size:14})),
+              error && h('small',{id:errorId,className:ms('error')},error));
+          }),
+          h('button',{type:'button',className:ms('addModelButton'),onClick:()=>update({resolutions:[...levels,'']})},h(ui.IconPlusOutlineRegular,{size:14}),t('添加档位','Add preset'))));
     }
     function useRowEditor() {
       const [expanded,setExpanded] = R.useState([]);
@@ -232,12 +245,18 @@ window.__ModuleLoader__.load({id:'@local/dsh-imagen',factory(require){
           discoveries({...makePicker(workflows),target});
         }catch(e){notify(e.message);}finally{work(false);}
       }
-      const flowDraft=catalog?pickerState(catalog,cfg.workflows.filter(w=>!w.path||catalog.target===cfg.workflowFolder),({id,name,path})=>({id,name,path,resolutions:['1K'],resolutionEnabled:true})):[];
+      const flowDraft=catalog?pickerState(catalog,cfg.workflows.filter(w=>!w.path||catalog.target===cfg.workflowFolder),({id,name,path})=>({id,name,path,resolutions:[1024],resolutionEnabled:true})):[];
       function acceptFlow(){
         set(c=>({...c,workflowFolder:catalog.target,workflows:flowDraft.rows}));draftFolder(catalog.target);discoveries(null);
       }
-      async function save(){notify('');work(true);try{
-        const clean={...cfg,workflowFolder:folder.trim(),connections:cfg.connections.map(({hasKey,apiKey,...c})=>({...c,...apiKey?{apiKey}:{}}))};
+      const invalidRow = [...cfg.workflows,...cfg.connections.flatMap(c=>c.models)].find(row=>{
+        const levels = levelsOf(row);
+        return !levels.length || levels.some((_,i)=>levelError(levels,i));
+      });
+      const invalidMessage = invalidRow ? t('请检查分辨率档位：','Check resolution presets for ') + (invalidRow.name || invalidRow.id) : '';
+      const numericRow = row => row.resolutions ? {...row,resolutions:row.resolutions.map(Number)} : row;
+      async function save(){if(invalidRow)return;notify('');work(true);try{
+        const clean={...cfg,workflowFolder:folder.trim(),workflows:cfg.workflows.map(numericRow),connections:cfg.connections.map(({hasKey,apiKey,...c})=>({...c,models:c.models.map(numericRow),...apiKey?{apiKey}:{}}))};
         const saved=await request('config',post(clean));
         set({...saved,connections:saved.connections.map(({apiKey,...c})=>c)});draftFolder(saved.workflowFolder||'');notify(t('配置已保存','Settings saved'));for(const refresh of selectionListeners)void refresh();
       }catch(e){notify(e.message);}finally{work(false);}}
@@ -260,7 +279,7 @@ window.__ModuleLoader__.load({id:'@local/dsh-imagen',factory(require){
                 discoveryDialog(catalog,discoveries,flowDraft,true,acceptFlow),
                 h('div',{className:ms('modelList')},...cfg.workflows.map(w=>modelRow(w,p=>patch('workflows',w.id,p),()=>drop('workflows',w.id),false,cfg.workflows,rows=>update('workflows',rows),editor))))))), 
         button(t('添加提供商','Add provider'),addConnection,false,'imn-add-provider'),
-        h('div',{className:'imn-editor-actions'},h('p',{role:'status'},msg),button(t('保存配置','Save settings'),save,busy||(folderChanged&&cfg.workflows.some(w=>w.path)),'imn-primary'))));
+        h('div',{className:'imn-editor-actions'},h('p',{role:'status'},invalidMessage||msg),button(t('保存配置','Save settings'),save,busy||!!invalidRow||(folderChanged&&cfg.workflows.some(w=>w.path)),'imn-primary'))));
     }
     function Card({block,sessionId}){const [fresh,set]=R.useState(null),[error,fail]=R.useState('');
       const message=(block.content||[]).filter(x=>x.type==='text').map(x=>x.text).join('\n');let result;

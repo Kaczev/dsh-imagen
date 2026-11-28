@@ -55,7 +55,7 @@ test('Chinese plugin detail opens the connection and workflow settings', async (
   assert.ok(btn(page,'添加提供商'));
   assert.ok(btn(page, '保存配置'));
 });
-const catalog={id:'comfy:a',resolution:'4K',options:[{id:'comfy:a',kind:'comfy',name:'Flow',resolutions:['2K','4K']},{id:'api:c:b',kind:'api',name:'API model',resolutions:['1K']}]};
+const catalog={id:'comfy:a',resolution:4096,options:[{id:'comfy:a',kind:'comfy',name:'Flow',resolutions:[1536,4096]},{id:'api:c:b',kind:'api',name:'API model',resolutions:[1024]}]};
 const trigger=tree=>nodes(tree,'button').find(b=>b.props['aria-haspopup']==='menu');
 const click=(render,label)=>{const tree=render();return (btn(tree,label)||nodes(tree,'button').find(b=>b.props.title===label)).props.onClick();};
 const show=(render,pane)=>{trigger(render()).props.onClick();if(pane)click(render,pane);};
@@ -65,11 +65,11 @@ const fieldControl=(page,name)=>nodes(page,'label').find(n=>n.children[0]===name
 const enter=(control,value)=>control.props.onChange({target:{value}});
 const toggle=(control,checked)=>control.props.onChange({target:{checked}});
 const modelOptions=[
-  {id:'comfy:portrait',kind:'comfy',providerName:'ComfyUI',name:'Portrait Flow',resolutions:['2K','4K']},
-  {id:'api:studio:fast',kind:'api',providerName:'Studio',name:'Fast Image',resolutions:['1K']},
-  {id:'api:studio:detail',kind:'api',providerName:'Studio',name:'Detailed Render',resolutions:['2K']},
-  {id:'api:other:wide',kind:'api',providerName:'Other',name:'Wide Canvas',resolutions:['4K']},
-  {id:'api:other:sketch',kind:'api',providerName:'Other',name:'Sketch Draft',resolutionEnabled:false,resolutions:['1K']}
+  {id:'comfy:portrait',kind:'comfy',providerName:'ComfyUI',name:'Portrait Flow',resolutions:[1536,4096]},
+  {id:'api:studio:fast',kind:'api',providerName:'Studio',name:'Fast Image',resolutions:[1024]},
+  {id:'api:studio:detail',kind:'api',providerName:'Studio',name:'Detailed Render',resolutions:[1536]},
+  {id:'api:other:wide',kind:'api',providerName:'Other',name:'Wide Canvas',resolutions:[4096]},
+  {id:'api:other:sketch',kind:'api',providerName:'Other',name:'Sketch Draft',resolutionEnabled:false,resolutions:[1024]}
 ];
 function modelSelectHarness(){
   const source=readFileSync(new URL('model-select.js',import.meta.url),'utf8');let bucket,index;
@@ -88,14 +88,14 @@ function modelSelectHarness(){
 }
 const textNodes=(tree,type)=>nodes(tree,type).flatMap(node=>node.children.filter(child=>typeof child==='string'));
 const selectTrigger=tree=>nodes(tree,'button').find(node=>node.props['aria-haspopup']==='menu');
-const buttonText=node=>node.children.flatMap(child=>typeof child==='string'?[child]:child&&typeof child==='object'?buttonText(child):[]).join(' ');
+const buttonText=node=>node.children.flatMap(child=>(typeof child==='string'||typeof child==='number')?[String(child)]:child&&typeof child==='object'?buttonText(child):[]).join(' ');
 const findButton=(tree,name)=>nodes(tree,'button').find(node=>buttonText(node).includes(name)||node.props['aria-label']===name);
 test('controlled selector preserves Imagen model, resolution, Off and provider choices',()=>{
-  const app=modelSelectHarness(),calls=[];let selected={id:'comfy:portrait',resolution:'4K'};
+  const app=modelSelectHarness(),calls=[];let selected={id:'comfy:portrait',resolution:4096};
   const render=()=>app.render({models:modelOptions,selected,onSelect:value=>{calls.push(value);selected=value;}});
-  const initial=render();assert.match(selectTrigger(initial).props['aria-label'],/Portrait Flow/);assert.match(selectTrigger(initial).props['aria-label'],/4K/);
-  selectTrigger(initial).props.onClick();let tree=render();findButton(tree,'Resolution').props.onClick();tree=render();findButton(tree,'2K').props.onClick();
-  assert.equal(JSON.stringify(calls.at(-1)),JSON.stringify({id:'comfy:portrait',resolution:'2K'}));
+  const initial=render();assert.match(selectTrigger(initial).props['aria-label'],/Portrait Flow/);assert.match(selectTrigger(initial).props['aria-label'],/4096/);
+  selectTrigger(initial).props.onClick();let tree=render();findButton(tree,'Resolution').props.onClick();tree=render();findButton(tree,'1536').props.onClick();
+  assert.equal(JSON.stringify(calls.at(-1)),JSON.stringify({id:'comfy:portrait',resolution:1536}));
   tree=render();selectTrigger(tree).props.onClick();tree=render();findButton(tree,'Image model').props.onClick();tree=render();
   assert.deepEqual(nodes(tree,'menu-group').map(group=>group.props.label),['ComfyUI','Studio','Other']);
   findButton(tree,'Images off').props.onClick();assert.equal(JSON.stringify(calls.at(-1)),JSON.stringify({id:'off',resolution:''}));
@@ -115,9 +115,9 @@ test('keyboard search can select a match and Escape returns from a drilled pane'
   const input=nodes(tree,'input').find(n=>n.props.role==='searchbox'),control=input.props.ref.current;
   input.props.onChange({target:{value:'wide'}});tree=app.render(props);assert.ok(nodes(tree,'button').some(n=>n.props.title==='Wide Canvas'));
   const key=(key,target=control)=>tree.props.onKeyDown({key,target,nativeEvent:{isComposing:false},preventDefault(){}});
-  key('Enter');assert.equal(JSON.stringify(calls.at(-1)),JSON.stringify({id:'api:other:wide',resolution:'4K'}));
-  tree=app.render({...props,selected:{id:'api:other:wide',resolution:'4K'}});selectTrigger(tree).props.onClick();tree=app.render({...props,selected:{id:'api:other:wide',resolution:'4K'}});findButton(tree,'Image model').props.onClick();tree=app.render({...props,selected:{id:'api:other:wide',resolution:'4K'}});
-  const escape=tree.props.onKeyDown;escape({key:'Escape',target:{},nativeEvent:{isComposing:false},preventDefault(){}});tree=app.render({...props,selected:{id:'api:other:wide',resolution:'4K'}});assert.ok(findButton(tree,'Resolution'));
+  key('Enter');assert.equal(JSON.stringify(calls.at(-1)),JSON.stringify({id:'api:other:wide',resolution:4096}));
+  tree=app.render({...props,selected:{id:'api:other:wide',resolution:4096}});selectTrigger(tree).props.onClick();tree=app.render({...props,selected:{id:'api:other:wide',resolution:4096}});findButton(tree,'Image model').props.onClick();tree=app.render({...props,selected:{id:'api:other:wide',resolution:4096}});
+  const escape=tree.props.onKeyDown;escape({key:'Escape',target:{},nativeEvent:{isComposing:false},preventDefault(){}});tree=app.render({...props,selected:{id:'api:other:wide',resolution:4096}});assert.ok(findButton(tree,'Resolution'));
 });
 test('controlled loading, errors, retry and session changes remain explicit',()=>{
   const app=modelSelectHarness(),retry=[];let tree=app.render({models:[],selected:null,loading:true,sessionId:'old'});
@@ -142,7 +142,7 @@ test('discovery sends stored connection id without adding candidates; manual ID 
   const app=harness(p=>p.endsWith('models')?{models:['m1','m2']}:cfg),settings=settingsView(app);settings();await tick();
   const connection=connectionOf(settings());let result;const render=app.mount(connection.type,{...connection.props,editing:true,update:p=>{result=p;}});
   await click(render,'Fetch models');assert.equal(app.calls.at(-1).body.id,'c');assert.equal(result,undefined);
-  enter(fieldControl(render(),'Model ID'),'custom');click(render,'Add model');assert.deepEqual({...result.models[0],resolutions:[...result.models[0].resolutions]},{id:'custom',name:'custom',supportsImages:false,resolutionEnabled:true,resolutions:['1K']});
+  enter(fieldControl(render(),'Model ID'),'custom');click(render,'Add model');assert.deepEqual({...result.models[0],resolutions:[...result.models[0].resolutions]},{id:'custom',name:'custom',supportsImages:false,resolutionEnabled:true,resolutions:[1024]});
 });
 test('workflow discovery and selection store relative path, tiers and workflow folder',async()=>{
   const candidate={id:'flow-a',name:'Portrait',path:'portraits/Portrait.json'};
@@ -151,14 +151,23 @@ test('workflow discovery and selection store relative path, tiers and workflow f
   await click(render,'Fetch workflows');assert.deepEqual(app.calls.at(-1).body,{folder:'C:/ComfyUI'});assert.equal(nodes(render(),'details').length,0);
   const confirm=()=>btn(nodes(render(),'dialog')[0].props.footer,'Update list').props.onClick();
   confirm();nodes(render(),'button').find(b=>b.props['aria-label']==='Model options 1').props.onClick({currentTarget:{focus(){}}});
-  nodes(render(),'button').find(b=>b.props.className?.includes('imn-ms-addModelButton')).props.onClick();assert.deepEqual(nodes(render(),'select').map(n=>n.props.value),['1K','2K']);await click(render,'Save settings');
-  assert.deepEqual(app.calls.at(-1).body.workflows,[{...candidate,resolutionEnabled:true,resolutions:['1K','2K']}]);assert.equal(app.calls.at(-1).body.workflowFolder,'C:/ComfyUI');
+  nodes(render(),'button').find(b=>b.props.className?.includes('imn-ms-addModelButton')).props.onClick();const inputs=()=>nodes(render(),'input').filter(n=>n.props.type==='number');
+  assert.deepEqual(inputs().map(n=>n.props.value),[1024,'']);
+  for(const value of ['', '0', '-1', '1.5', '1024', '9007199254740992']){
+    enter(inputs()[1],value);assert.equal(inputs()[1].props['aria-invalid'],true);
+    assert.ok(nodes(render(),'small').some(n=>n.props.id===inputs()[1].props['aria-describedby']));
+    assert.equal(btn(render(),'Save settings').props.disabled,true);
+    const before=app.calls.length;await click(render,'Save settings');assert.equal(app.calls.length,before);
+  }
+  enter(inputs()[1],'1536');nodes(render(),'switch')[0].props.onChange(false);
+  assert.equal(inputs().length,0);await click(render,'Save settings');
+  assert.deepEqual(app.calls.at(-1).body.workflows,[{...candidate,resolutionEnabled:false,resolutions:[1024,1536]}]);assert.equal(app.calls.at(-1).body.workflowFolder,'C:/ComfyUI');
   enter(fieldControl(render(),'ComfyUI installation or workflow folder'),'D:/ComfyUI');assert.equal(btn(render(),'Save settings').props.disabled,true);
   await click(render,'Fetch workflows');const checkbox=nodes(nodes(render(),'dialog')[0],'input').find(n=>n.props.type==='checkbox');assert.equal(checkbox.props.checked,true);
   checkbox.props.onChange({target:{checked:false}});confirm();assert.deepEqual(nodes(render(),'li').filter(n=>n.props.className==='imn-ms-modelEntry'),[]);
 });
 test('picker stages search changes, preserves unlisted models and tuned rows',async()=>{
-  const kept={id:'m1',name:'First',resolutions:['4K'],supportsImages:true},manual={id:'local',resolutions:['2K']};
+  const kept={id:'m1',name:'First',resolutions:[4096],supportsImages:true},manual={id:'local',resolutions:[1536]};
   const data={...cfg,connections:[{...cfg.connections[0],models:[kept,manual]}]};
   const app=harness(p=>p.endsWith('models')?{models:['m1','m2','m3']}:data),settings=settingsView(app);settings();await tick();
   const c=connectionOf(settings());let result;const render=app.mount(c.type,{...c.props,editing:true,update:p=>{result=p;}});
@@ -171,7 +180,7 @@ test('picker stages search changes, preserves unlisted models and tuned rows',as
   assert.deepEqual([...result.models].map(m=>m.id),['m1','local','m2']);assert.equal(result.models[0],kept);
 });
 test('row supports drag, keyboard order and independent image and resolution capabilities',async()=>{
-  const rows=['a','b'].map(id=>({id,name:id,resolutions:['1K','2K']}));const data={...cfg,connections:[{...cfg.connections[0],models:rows}]};
+  const rows=['a','b'].map(id=>({id,name:id,resolutions:[1024,1536]}));const data={...cfg,connections:[{...cfg.connections[0],models:rows}]};
   const app=harness(()=>data),settings=settingsView(app);settings();await tick();
   const c=connectionOf(settings());let result;const render=app.mount(c.type,{...c.props,editing:true,update:p=>{result=p;}});
   const handles=nodes(render(),'button').filter(n=>n.props.draggable);handles[1].props.onKeyDown({key:'ArrowUp',preventDefault(){},stopPropagation(){}});assert.deepEqual([...result.models].map(m=>m.id),['b','a']);
@@ -181,11 +190,11 @@ test('row supports drag, keyboard order and independent image and resolution cap
   nodes(render(),'button').find(b=>b.props['aria-label']==='Model options 1').props.onClick({currentTarget:{focus(){}}});
   const rowA=()=>result.models.find(m=>m.id==='a');
   nodes(render(),'checkbox').find(n=>n.props.label==='Image').props.onChange(true);assert.equal(rowA().supportsImages,true);
-  nodes(render(),'button').find(n=>n.props['aria-label']==='Remove 2K').props.onClick();assert.deepEqual([...rowA().resolutions],['1K']);
+  nodes(render(),'button').find(n=>n.props['aria-label']==='Remove preset 2').props.onClick();assert.deepEqual([...rowA().resolutions],[1024]);
   const updated=app.mount(c.type,{...c.props,c:{...c.props.c,models:result.models},editing:true,update:p=>{result=p;}});updated();
   nodes(updated(),'button').find(b=>b.props['aria-label']==='Model options 1').props.onClick({currentTarget:{focus(){}}});
   const resolutionSwitch=nodes(updated(),'switch')[0];resolutionSwitch.props.onChange(false);assert.equal(rowA().resolutionEnabled,false);
-  resolutionSwitch.props.onChange(true);nodes(updated(),'select')[0].props.onChange({target:{value:'4K'}});assert.deepEqual([...rowA().resolutions],['4K']);
+  resolutionSwitch.props.onChange(true);enter(nodes(updated(),'input').find(n=>n.props.type==='number'),'4096');assert.deepEqual([...rowA().resolutions],['4096']);
 });
 test('background card unwraps completed task and uses session-scoped image URL',async()=>{const app=harness(()=>({task:{task_id:'t1',status:'completed',images:[{attachmentId:'a1'}]}})),card=app.mount(app.slots.get('imagen_generate'),{sessionId:'s',block:{content:[],meta:{task_id:'t1',status:'running'}}});card();await tick();assert.equal(app.calls[0].path,'./api/imagen/task?session=s&id=t1');assert.equal(nodes(card(),'img')[0].props.src,'./api/imagen/image?session=s&id=t1&attachment=a1');});
 

@@ -304,7 +304,6 @@
   gap: 8px;
 }
 
-/* Imagen stores each level as its wire value, so only the editable select and removal action are needed. */
 .imn-ms-modelReasoningRow {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -312,8 +311,8 @@
   gap: 6px;
 }
 
-.imn-ms-modelReasoningRow .imn-ms-selectInput {
-  max-width: none;
+.imn-ms-modelReasoningRow .imn-ms-error {
+  grid-column: 1 / -1;
 }
 
 .imn-ms-modelEmpty {
