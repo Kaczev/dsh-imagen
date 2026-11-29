@@ -7,6 +7,7 @@ import { workflowId, validPath } from './workflows.mjs';
 const presetRatios = ['1:1','4:3','3:4','3:2','2:3','16:9','9:16','21:9'];
 const CREDENTIAL_SCOPE = 'dsh-imagen';
 const presetSchema = Schema.array(Schema.number().min(1).step(1));
+const outputTypes = ['image', 'gif'];
 
 function presets({resolutions = [1024]}) {
   if (!Array.isArray(resolutions) || !resolutions.length) throw Error('Enter at least one resolution preset.');
@@ -23,6 +24,7 @@ export const Config = Schema.object({
       id: Schema.string(), name: Schema.string(),
       resolutions: presetSchema, ratios: Schema.array(Schema.string()),
       supportsImages: Schema.boolean().default(false), resolutionEnabled: Schema.boolean().default(true),
+      outputTypes: Schema.array(Schema.union(outputTypes)).default(['image']),
     })),
   })).default([]),
   workflowFolder: Schema.string().default(''),
@@ -50,7 +52,11 @@ export function validateConfig(input) {
       modelIds.add(id);
       const resolutions = presets(model);
       const ratios = [...presetRatios];
-      return { id, name: String(model.name || id), resolutions, ratios, resolutionEnabled: model.resolutionEnabled !== false, supportsImages: model.supportsImages === true };
+      const outputs = model.outputTypes === undefined ? ['image'] : model.outputTypes;
+      if (!Array.isArray(outputs) || !outputs.length || outputs.some(type => !outputTypes.includes(type)) || new Set(outputs).size !== outputs.length) {
+        throw Error('Select at least one distinct output type (image or GIF).');
+      }
+      return { id, name: String(model.name || id), resolutions, ratios, outputTypes: outputTypes.filter(type => outputs.includes(type)), resolutionEnabled: model.resolutionEnabled !== false, supportsImages: model.supportsImages === true };
     });
     return { id: item.id, name: item.name, url, models };
   });
@@ -95,7 +101,7 @@ export function createConfiguration(ctx, config, onSave = async () => {}) {
     const key = String(sessionId);
     const current = selections.get(key) ?? lastSelection ?? {};
     const options = [];
-    for (const connection of config.connections) for (const model of connection.models) options.push({ id: `api:${connection.id}:${model.id}`, name: model.name || model.id, providerName: connection.name, resolutionEnabled: model.resolutionEnabled !== false, kind: 'api', resolutions: model.resolutions, ratios: model.ratios, supportsImages: model.supportsImages });
+    for (const connection of config.connections) for (const model of connection.models) options.push({ id: `api:${connection.id}:${model.id}`, name: model.name || model.id, providerName: connection.name, resolutionEnabled: model.resolutionEnabled !== false, kind: 'api', resolutions: model.resolutions, ratios: model.ratios, supportsImages: model.supportsImages, outputTypes: model.outputTypes });
     for (const workflow of config.workflows) options.push({ id: `comfy:${workflow.id}`, name: workflow.name, providerName: 'ComfyUI', resolutionEnabled: workflow.resolutionEnabled !== false, kind: 'comfy', resolutions: workflow.resolutions, ratios: [...presetRatios], supportsImages: workflow.supportsImages !== false && (workflow.bindings?.images || []).length > 0 });
     const active = current.id === 'off' ? undefined : options.find(option => option.id === current.id) || options[0];
     const id = active?.id ?? (current.id === 'off' ? 'off' : '');

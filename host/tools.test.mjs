@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {registerHooks} from 'node:module';
+import {readFileSync} from 'node:fs';
 
 // Use the actual SDK when installed. Isolate host callbacks in a source-only checkout.
 const standins = {
@@ -12,7 +13,7 @@ registerHooks({resolve(spec,ctx,next){try{return next(spec,ctx);}catch(e){if(!(s
 const {installTools}=await import('./tools.mjs');
 const ref={attachmentId:'test',mediaType:'image/png',bytes:8,width:1,height:1};
 const skill={name:'imagen',content:'instructions',resourceBase:{kind:'directory',path:'/skills/imagen'}};
-function fixture({background=false,vision=true,waitMs=1000,workflowHasActiveTrigger}={}) {
+function fixture({background=false,vision=true,waitMs=1000,workflowHasActiveTrigger,definition=skill,attachments}={}) {
   const definitions=new Map(),registeredSkills=new Map(),events=new Map(),calls=[],notices=[];
   let complete,fail;
   const s={id:'api',name:'image',supportsImages:true,resolutions:[1024],ratios:['1:1'],resolution:1024,background};
@@ -31,12 +32,12 @@ function fixture({background=false,vision=true,waitMs=1000,workflowHasActiveTrig
   const agent={id:'session',status:'idle',session:{id:'session',deriveMessages:()=>[{role:'user',source:{kind:'user'},content:[{type:'image',attachment:ref}]}]},model:{current:()=>({provider:'test',model:'chat'})},followup:m=>notices.push(m),inject:m=>notices.push(m),ctx:agentContext(definitions,registeredSkills)};
   const agents = new Map([[agent.id, agent]]);
   const selections = new Map([[agent.id, s]]);
-  const ctx={on(e,f){events.set(e,f);return ()=>events.delete(e);},agents:{get:id=>agents.get(id),list:()=>[...agents.values()]},get:()=>({resolveModelInfo:async()=>({inputModalities:vision?['image']:['text']})})};
-  const api=installTools(ctx,{skills:{imagen:skill},workflowHasActiveTrigger,getSelection:id=>selections.get(id)?.id==='off'?undefined:selections.get(id),waitMs,generate:(selection,args,opts)=>new Promise((res,rej)=>{calls.push({selection,args,opts});complete=res;fail=rej;opts.signal.addEventListener('abort',()=>rej(Error('cancelled')));})});
+  const ctx={attachments,on(e,f){events.set(e,f);return ()=>events.delete(e);},agents:{get:id=>agents.get(id),list:()=>[...agents.values()]},get:()=>({resolveModelInfo:async()=>({inputModalities:vision?['image']:['text']})})};
+  const api=installTools(ctx,{skills:{imagen:definition},workflowHasActiveTrigger,getSelection:id=>selections.get(id)?.id==='off'?undefined:selections.get(id),waitMs,generate:(selection,args,opts)=>new Promise((res,rej)=>{calls.push({selection,args,opts});complete=res;fail=rej;opts.signal.addEventListener('abort',()=>rej(Error('cancelled')));})});
   function claim(){events.get('agent/inbox/claimed')({agent,message:{source:{kind:'user'}}});}
-  function load(value={...skill,provider:'runtime'}){events.get('tools/result')({name:'skill',arguments:{name:'imagen'},agent},{isError:false,value});}
-  function run(){const c=new AbortController();return {c,p:definitions.get('imagen_generate').d.execute({prompt:'test'}, {agent,signal:c.signal})};}
-  return {api,s,agent,agents,selections,agentContext,registeredSkills,events,calls,notices,claim,load,definitions,run,finish:()=>complete([ref,ref]),fail:()=>fail(Error('provider failed'))};
+  function load(value={...registeredSkills.get('imagen')?.d,provider:'runtime'}){events.get('tools/result')({name:'skill',arguments:{name:'imagen'},agent},{isError:false,value});}
+  function run(args={}){const c=new AbortController();return {c,p:definitions.get('imagen_generate').d.execute({prompt:'test',...args}, {agent,signal:c.signal})};}
+  return {api,s,agent,agents,selections,agentContext,registeredSkills,events,calls,notices,claim,load,definitions,run,finish:(result=[ref,ref])=>complete(result),fail:()=>fail(Error('provider failed'))};
 }
 const flush=()=>new Promise(res=>setImmediate(res));
 test('session selection gates the skill and both tools through startup, re-enable and disposal', async () => {
@@ -68,7 +69,8 @@ test('session selection gates the skill and both tools through startup, re-enabl
   assert.equal(f.definitions.size, 2);
   for (const {d,o} of stale) {
     assert.equal(o.when({agent:f.agent}), false);
-    await assert.rejects(d.execute({}, {agent:f.agent}), /disabled/);
+    const args = d.name==='imagen_task' ? {task_id:'stale'} : {prompt:'stale'};
+    await assert.rejects(d.execute(args, {agent:f.agent}), /disabled/);
   }
   f.events.get('agent/disposed')({agent:f.agent});
   assert.equal(f.definitions.size, 0);
@@ -165,6 +167,98 @@ test('immediate background cancellation is session-scoped and wakes without inve
 });
 test('text-only chat gets IDs; card still carries images',async()=>{
   const f=fixture({vision:false});f.claim();f.load();const {p}=f.run();await flush();f.finish();const v=await p;const d=f.definitions.get('imagen_generate').d;const content=d.output.render({},v);assert.deepEqual(content.map(x=>x.type),['text']);assert.ok(content[0].text.includes(v.task_id));const card=d.presentResult({prompt:'test'},{content,meta:d.output.presentationMeta({},v)});assert.equal(card.content.filter(x=>x.type==='image').length,2);
+});
+
+test('output and reference capabilities update the skill and the tool together', async () => {
+  const source = readFileSync(new URL('../skills/imagen/SKILL.md',import.meta.url),'utf8');
+  const f = fixture({definition:{...skill,content:source.split('---\n')[2]}});
+  const current = () => f.registeredSkills.get('imagen').d;
+  const generate = () => f.definitions.get('imagen_generate').d;
+  const fields = () => generate().parameters.properties ?? generate().parameters;
+  const references = 'Refer to input images in order and say what to use from each.';
+  const motion = 'Describe what moves, how it moves, and how the motion ends or loops.';
+  assert.equal(current().description,'Use when asked to generate or edit images.');
+  assert.ok(current().content.includes(references));
+  assert.ok(!current().content.includes(motion));
+  f.load();
+  assert.equal(fields().type,undefined);
+
+  f.agent.status = 'running';
+  Object.assign(f.s,{kind:'api',outputTypes:['image','gif']});
+  f.api.refreshSelections(f.agent.id);
+  assert.equal(fields().type,undefined);
+  f.claim();
+  assert.equal(current().description,'Use when asked to generate or edit images or create animated GIFs.');
+  assert.ok(current().content.includes(motion));
+  assert.ok(!current().content.includes('<!--'));
+  assert.deepEqual(fields().type.enum,['image','gif']);
+  assert.equal(fields().type.default,'image');
+  assert.equal(fields().type.description,'Output type.');
+  const image = f.run(); await flush();
+  assert.equal(f.calls.at(-1).args.count,2);
+  assert.equal(f.calls.at(-1).args.resolution,1024);
+  f.finish(); await image.p;
+  const gif = f.run({type:'gif',aspect_ratio:'4:3',resolution:480}); await flush();
+  assert.deepEqual(f.calls.at(-1).args,{prompt:'test',images:[],count:1,type:'gif',aspect_ratio:'4:3',resolution:480});
+  f.finish(); await gif.p;
+
+  Object.assign(f.s,{outputTypes:['gif'],supportsImages:false});
+  f.agent.status = 'idle';
+  f.events.get('agent/status')({agent:f.agent,status:'idle'});
+  assert.equal(current().description,'Use when asked to create animated GIFs.');
+  assert.ok(current().content.includes(motion));
+  assert.ok(!current().content.includes(references));
+  assert.equal(fields().type,undefined);
+  assert.equal(fields().images,undefined);
+  assert.equal(fields().count.default,1);
+  assert.equal(fields().resolution.default,undefined);
+  await assert.rejects(f.run({type:'image'}).p,/unsupported/i);
+  const implicit = f.run(); await flush();
+  assert.deepEqual(f.calls.at(-1).args,{prompt:'test',images:[],count:1,type:'gif'});
+  f.finish(); await implicit.p;
+});
+
+const gifBytes = Buffer.from('R0lGODlhAQABAIAAAExpcf8AACH/C05FVFNDQVBFMi4wAwEAAAAh+QQFCgAAACwAAAAAAQABAAACAkwBACH5BAUeAAAALAAAAAABAAEAgExpcQAA/wICTAEAOw==','base64');
+const animation = {file:{attachmentId:'sha256:gif',name:'imagen-1.gif',bytes:gifBytes.length},frameCount:2,durationMs:400};
+
+test('GIF result attaches the original and labels the vision preview and on-demand samples', async () => {
+  const f = fixture({attachments:{
+    async *readFileStream(file) { assert.deepEqual(file,animation.file); yield gifBytes; },
+    async saveImages(images) { return images.map((image,index)=>({...ref,attachmentId:`sample-${index}`,name:image.name})); },
+  }});
+  Object.assign(f.s,{kind:'api',outputTypes:['gif']});
+  f.claim(); f.load();
+  const {p} = f.run(); await flush();
+  f.finish({images:[ref],animations:[animation]});
+  const result = await p;
+  const output = f.definitions.get('imagen_generate').d.output;
+  const content = output.render({},result);
+  assert.deepEqual(content.map(block=>block.type),['text','file','text','image']);
+  assert.deepEqual(content[1].attachment,animation.file);
+  assert.match(content[2].text,/first frame/);
+  assert.deepEqual(f.api.getTask(f.agent.id,result.task_id).animations,[animation]);
+  const task = f.definitions.get('imagen_task').d;
+  const inspect = args => task.execute({task_id:result.task_id,action:'frames',...args},{agent:f.agent,signal:new AbortController().signal});
+  await assert.rejects(inspect({image_index:2}),/no completed gif/i);
+  const sampled = task.output.render({},await inspect({}));
+  assert.deepEqual(sampled.map(block=>block.type),['text','text','image','text','image']);
+  assert.match(sampled[1].text,/0 ms/);
+  assert.match(sampled[3].text,/100 ms/);
+});
+
+test('a text-only background generation still delivers the original GIF attachment', async () => {
+  const f = fixture({vision:false,background:true});
+  Object.assign(f.s,{kind:'api',outputTypes:['gif']});
+  f.claim(); f.load();
+  const {p} = f.run();
+  const {task_id} = await p;
+  f.finish({images:[ref],animations:[animation]}); await flush();
+  assert.equal(f.notices.length,1);
+  assert.deepEqual(f.notices[0].content.map(block=>block.type),['text','file']);
+  assert.equal(f.notices[0].source.session_id,f.agent.id);
+  assert.deepEqual(f.notices[0].content[1].attachment,animation.file);
+  const task = f.definitions.get('imagen_task').d;
+  await assert.rejects(task.execute({task_id,action:'frames'},{agent:f.agent,signal:new AbortController().signal}),/requires a chat model/i);
 });
 
 test('malformed size overrides fail before dispatch and an empty image list is opt-in', async () => {

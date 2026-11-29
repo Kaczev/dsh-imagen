@@ -1,4 +1,4 @@
-import { createTaskStore, projectTask } from './tasks.mjs';
+import { createTaskStore, findTask, projectTask } from './tasks.mjs';
 import { createConfiguration } from './config.mjs';
 
 import { discoverWorkflows } from './workflows.mjs';
@@ -52,12 +52,22 @@ export function installApi(ctx, config, onSave, taskStore = createTaskStore()) {
     const { data } = await ctx.attachments.readImage(ref, request.signal);
     return new Response(data, { headers: { ...NO_STORE, 'content-type': ref.mediaType } });
   });
+  route(`${ROOT}/animation`, ['GET'], async request => {
+    const params = new URL(request.url).searchParams;
+    const session = params.get('session'), id = params.get('id'), attachment = params.get('attachment');
+    const task = session && id && attachment ? await findTask(ctx, taskStore, session, id, request.signal) : undefined;
+    const ref = task?.status === 'completed' ? task.animations?.find(animation => animation.file.attachmentId === attachment)?.file : undefined;
+    if (!ref) return failure(Error('Animation not found.'), 404);
+    return new Response(ReadableStream.from(ctx.attachments.readFileStream(ref, request.signal)), {
+      headers: { ...NO_STORE, 'content-type': 'image/gif', 'x-content-type-options': 'nosniff' },
+    });
+  });
   const taskRoute = async request => {
     const url = new URL(request.url);
     const session = url.searchParams.get('session'), id = url.searchParams.get('id');
     if (!session) return failure(Error('A session id is required.'));
     if (request.method === 'GET') {
-      if (id) return json({ task: toolApi?.getTask(session, id) ?? null });
+      if (id) return json({ task: projectTask(await findTask(ctx, taskStore, session, id, request.signal)) ?? null });
       return json({ tasks: toolApi?.listTasks(session) ?? taskStore.list(session).map(projectTask) });
     }
     if (!id) return failure(Error('A task id is required.'));

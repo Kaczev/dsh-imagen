@@ -1,4 +1,5 @@
 import { randomInt, randomUUID } from 'node:crypto';
+import { MAX_GIF_BYTES, readBoundedBytes, saveAnimations } from '../host/animation.mjs';
 import { loadWorkflowCanvas } from '../host/workflows.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -33,12 +34,39 @@ export function pixels(edge, ratio = '1:1') {
     return aligned;
   });
 }
+const MAX_GIF_BASE64 = Math.ceil(MAX_GIF_BYTES / 3) * 4;
+async function gifBytes(item, signal) {
+  if (typeof item?.b64_json === 'string') {
+    if (item.b64_json.length > MAX_GIF_BASE64) throw Error('GIF data exceeds the byte limit.');
+    const data = Buffer.from(item.b64_json, 'base64');
+    if (data.length > MAX_GIF_BYTES) throw Error('GIF data exceeds the byte limit.');
+    if (data.toString('base64') !== item.b64_json) throw Error('Provider returned invalid GIF base64 data.');
+    return data;
+  }
+  if (typeof item?.url === 'string' && /^https?:\/\//i.test(item.url)) {
+    const response = await request(item.url, { signal });
+    if (!response.body) throw Error('Provider returned no GIF data.');
+    return readBoundedBytes(response.body, MAX_GIF_BYTES, signal);
+  }
+  throw Error('Provider returned no GIF data.');
+}
+
 async function apiGenerate(s, a, { signal }, attachments) {
   const refs = a.images || [];
   const route = refs.length ? 'edits' : 'generations';
-  const args = { model: s.modelId, prompt: a.prompt, n: a.count };
+  const gif = a.type === 'gif';
+  const n = gif ? a.count ?? 1 : a.count;
+  const args = { model: s.modelId, prompt: a.prompt, n };
   const edge = a.resolution === undefined ? s.resolution : a.resolution;
-  if (edge !== undefined || a.aspect_ratio !== undefined) args.size = pixels(edge === undefined ? 1024 : edge, a.aspect_ratio).join('x');
+  if (gif) {
+    if (!Number.isInteger(n) || n < 1 || n > 4) throw Error('GIF count must be an integer from 1 to 4.');
+    args.output_format = 'gif';
+    args.size = a.resolution === undefined && a.aspect_ratio === undefined
+      ? 'auto'
+      : pixels(edge === undefined ? s.resolutions?.[0] ?? 1024 : edge, a.aspect_ratio).join('x');
+  } else if (edge !== undefined || a.aspect_ratio !== undefined) {
+    args.size = pixels(edge === undefined ? 1024 : edge, a.aspect_ratio).join('x');
+  }
   const headers = auth(s.apiKey);
   let body;
   if (refs.length) {
@@ -53,8 +81,15 @@ async function apiGenerate(s, a, { signal }, attachments) {
     body = JSON.stringify(args);
   }
   const response = await request(`${endpoint(s.url)}/images/${route}`, { method:'POST', headers, body, signal });
-  const payload = await response.json();
-  if (!Array.isArray(payload.data) || payload.data.length !== a.count) throw Error('Provider returned an unexpected image count.');
+  const payload = gif && response.body
+    ? JSON.parse((await readBoundedBytes(response.body, n * MAX_GIF_BASE64 + 1024 * 1024, signal)).toString('utf8'))
+    : await response.json();
+  if (!Array.isArray(payload?.data) || payload.data.length !== n) throw Error('Provider returned an unexpected image count.');
+  if (gif) {
+    const items = [];
+    for (const item of payload.data) items.push(await gifBytes(item, signal));
+    return saveAnimations(attachments, items, signal);
+  }
   const images = await Promise.all(payload.data.map(async (item,i) => {
     let data;
     if (typeof item.b64_json === 'string') data = Buffer.from(item.b64_json,'base64');
@@ -167,5 +202,6 @@ async function comfyGenerate(s,a,{signal,onProgress},attachments) {
   return attachments.saveImages(images);
 }
 export function generate(selection,args,options,attachments) {
+  if (selection.kind === 'comfy' && args.type === 'gif') return Promise.reject(Error('GIF output is only supported by OpenAI-compatible models.'));
   return (selection.kind === 'comfy' ? comfyGenerate : apiGenerate)(selection,args,options,attachments);
 }

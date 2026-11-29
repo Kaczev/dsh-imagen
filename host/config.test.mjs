@@ -123,6 +123,27 @@ test('model IDs are trimmed and unique within each connection', () => {
   assert.throws(() => validateConfig(config), /duplicate/i);
 });
 
+test('API output capabilities default to images and persist the chosen options', async () => {
+  const original = fixture();
+  const previous = validateConfig(original);
+  let saved;
+  const ctx = {fiber:{entry:'imagen'},get:()=>({edit:async(_,apply)=>{saved=apply(saved);}})};
+  const state = createConfiguration(ctx,previous);
+  assert.deepEqual(state.getSelection('session').outputTypes,['image']);
+  const config = await state.publicConfig();
+  config.connections[0].models[0].outputTypes = ['gif','image'];
+  await state.save(config);
+  assert.deepEqual(saved.connections[0].models[0].outputTypes,['image','gif']);
+  assert.deepEqual(state.getSelection('session').outputTypes,['image','gif']);
+  config.connections[0].models[0].outputTypes = ['gif'];
+  await state.save(config);
+  assert.deepEqual(state.getSelection('session').outputTypes,['gif']);
+  for (const value of [null,[],['gif','gif'],['png']]) {
+    config.connections[0].models[0].outputTypes = value;
+    await assert.rejects(state.save(config), /output type/i);
+  }
+});
+
 test('model and workflow presets accept only distinct positive integers', () => {
   for (const values of [[],[1024,1024],['1K'],['2K'],['4K'],[''],['1280'],[0],[1.5],[null]]) {
     for (const target of ['api','canvas','graph']) {

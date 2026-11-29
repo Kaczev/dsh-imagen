@@ -4,6 +4,7 @@
 - [Host entry](index.js) registers the skills, providers and HTTP routes.
 - [Configuration](host/config.mjs) manages credentials and session selections.
 - [Tools](host/tools.mjs) controls skill-based access, task ownership and image delivery.
+- [GIF handling](host/animation.mjs) validates animations, preserves original files and samples still frames.
 - [Saved workflow discovery](host/workflows.mjs) locates named ComfyUI canvas files under the chosen folder.
 - [LoRA trigger detection](providers/lora.mjs) locates the active public trigger widget in saved ComfyUI canvases.
 - [Canvas compiler](providers/canvas.mjs) resolves subgraphs, positive prompts and resolution controls from installed node definitions.

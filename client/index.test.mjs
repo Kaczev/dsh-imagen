@@ -2,7 +2,8 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-const source=readFileSync(new URL('index.js',import.meta.url),'utf8');
+const read=name=>readFileSync(new URL(name,import.meta.url),'utf8');
+const source=read('plugin.js').replace(/^[ \t]*\/\/ @include (model-[\w.-]+)$/gm,(_,name)=>read(name));
 const tick=()=>new Promise(r=>setImmediate(r));
 function harness(handler, language = 'en'){
   let bucket,index,descriptor;
@@ -23,9 +24,9 @@ function harness(handler, language = 'en'){
     fetch:async(path,init)=>{
       const body=init.body?JSON.parse(init.body):null;
       calls.push({path,body,credentials:init.credentials});
-      const result=await handler(path,body);
+      const result=await handler(path,body,init);
       return result instanceof Response?result:{ok:true,json:()=>result};
-    },document:{body:{},addEventListener(){},removeEventListener(){}}, Node:class {},Element:class {},HTMLButtonElement:class {},HTMLInputElement:class {},queueMicrotask,URLSearchParams,setTimeout,clearTimeout,crypto
+    },document:{body:{},addEventListener(){},removeEventListener(){}}, Node:class {},Element:class {},HTMLButtonElement:class {},HTMLInputElement:class {},queueMicrotask,URLSearchParams,AbortController,setTimeout,clearTimeout,crypto
   });
   assert.equal(descriptor.id,'@kaczev/dsh-imagen');
   const primitives={useRowDragPreview:()=>({start(){},clear(){return true;}}),Checkbox:'checkbox',Tooltip:'tooltip',IconPlusOutlineRegular:'svg',MenuSurface:'div',MenuGroup:'menu-group',Input:'input',IconCheckOutlineRegular:'svg',IconChevronRightOutlineRegular:'svg',IconChevronDownOutlineRegular:'svg',IconCloseFillRegular:'svg',Modal:'dialog',Button:'button',Switch:'switch',IconDragHandleOutlineRegular:'svg',IconTrashOutlineRegular:'svg',isMobileDevice:()=>false,rankByName:(rows,q)=>rows.filter(row=>row.name.toLowerCase().includes(q.toLowerCase()))};
@@ -242,6 +243,59 @@ test('row supports drag, keyboard order and independent image and resolution cap
   resolutionSwitch.props.onChange(true);enter(nodes(updated(),'input').find(n=>n.props.type==='number'),'4096');assert.deepEqual([...rowA().resolutions],['4096']);
 });
 test('background card unwraps completed task and uses session-scoped image URL',async()=>{const app=harness(()=>({task:{task_id:'t1',status:'completed',images:[{attachmentId:'a1'}]}})),card=app.mount(app.slots.get('imagen_generate'),{sessionId:'s',block:{content:[],meta:{task_id:'t1',status:'running'}}});card();await tick();assert.equal(app.calls[0].path,'./api/imagen/task?session=s&id=t1');assert.equal(nodes(card(),'img')[0].props.src,'./api/imagen/image?session=s&id=t1&attachment=a1');});
+
+const gifFile={attachmentId:'file+1',name:'original.gif',bytes:12};
+const gifTask={task_id:'t/1',status:'completed',session_id:'s 1',animations:[{file:gifFile,frameCount:3,durationMs:700}],images:['first-frame'],images_are:'first_frames'};
+const summaryBlock=summary=>({type:'text',text:JSON.stringify(summary)});
+
+test('GIF cards play and download the original attachment without loading first frames',()=>{
+  const app=harness(()=>assert.fail('Completed GIF should not poll'));
+  assert.equal(app.registrations.get('imagen_generate').inject('s 1').sessionId,'s 1');
+  const render=app.mount(app.slots.get('imagen_generate'));
+  const block={content:[summaryBlock({...gifTask,animations:[null,...gifTask.animations]})]};
+  const page=render({sessionId:'s 1',block});
+  const imgs=nodes(page,'img'),links=nodes(page,'a');
+  assert.equal(imgs.length,1);assert.equal(links.length,1);
+  assert.equal(imgs[0].props.src,'./api/imagen/animation?session=s+1&id=t%2F1&attachment=file%2B1');
+  assert.equal(links[0].props.href,imgs[0].props.src);
+  assert.equal(links[0].props.download,'original.gif');
+  const foreign=render({sessionId:'s 2',block});
+  assert.equal(nodes(foreign,'img').length,0);assert.equal(nodes(foreign,'a').length,0);
+  assert.match(textNodes(foreign,'p')[0],/another session/);
+});
+
+test('GIF frame cards load real image blocks when presentation metadata is absent',async()=>{
+  const app=harness(()=>assert.fail('Frame cards should use loadImage'));
+  const attachment={attachmentId:'frame',mediaType:'image/png'},loads=[];
+  const render=app.mount(app.slots.get('imagen_task'));
+  const frameRecord={attachment_id:'frame',frame_index:4,time_ms:300};
+  const block={content:[summaryBlock({...gifTask,frames:[frameRecord,{...frameRecord,attachment_id:'missing'}]}),{type:'image',attachment}]};
+  const tree=render({sessionId:'s 1',block,loadImage:async(ref)=>{loads.push(ref);return 'blob:frame';}});
+  const list=nodes(tree,'div').find(node=>node.props.className==='gallery imn-samples');
+  assert.equal(list.children.length,1);
+  const frame=list.children[0],view=app.mount(frame.type,frame.props);
+  assert.equal(nodes(view(),'img').length,0);
+  await tick();assert.deepEqual(loads,[attachment]);
+  const result=view();
+  assert.equal(nodes(result,'img')[0].props.src,'blob:frame');
+  assert.deepEqual(textNodes(result,'figcaption'),['300 ms']);
+  assert.equal(nodes(view({...frame.props,frame:{...frame.props.frame,attachment:{attachmentId:'other'}}}),'img').length,0);
+  await tick();
+});
+
+test('background GIF polling aborts on session change and ignores late same-task results',async()=>{
+  const pending=[];
+  const app=harness((path,_body,init)=>new Promise(resolve=>pending.push({path,signal:init.signal,resolve})));
+  const render=app.mount(app.slots.get('imagen_generate'));
+  const block={content:[summaryBlock({task_id:'t/1',status:'queued'})]};
+  render({sessionId:'s 1',block});assert.equal(pending[0].signal.aborted,false);
+  render({sessionId:'s 2',block});assert.equal(pending[0].signal.aborted,true);
+  pending[0].resolve({task:gifTask});await tick();
+  assert.equal(nodes(render({sessionId:'s 2',block}),'img').length,0);
+  pending[1].resolve({task:{...gifTask,session_id:undefined}});await tick();
+  const url=nodes(render({sessionId:'s 2',block}),'img')[0].props.src;
+  assert.equal(url,'./api/imagen/animation?session=s+2&id=t%2F1&attachment=file%2B1');
+});
 
 test('provider edit toggles one editor at a time and drafts may be revealed without loading a saved key',async()=>{
   const app=harness(()=>({...cfg,connections:[{...cfg.connections[0],hasKey:true,keyPreview:'12345678••••1234'}]}));

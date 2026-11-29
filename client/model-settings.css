@@ -256,15 +256,21 @@
   gap: 4px;
 }
 
-.imn-ms-modelInputTypes {
+.imn-ms-modelTypes {
   grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 32px;
+}
+
+.imn-ms-modelTypes fieldset {
   min-width: 0;
   margin: 0;
   padding: 0;
   border: none;
 }
 
-.imn-ms-modelInputTypes legend {
+.imn-ms-modelTypes legend {
   padding: 0;
   margin-bottom: 4px;
 }

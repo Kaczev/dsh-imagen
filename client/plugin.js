@@ -21,6 +21,7 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
     .imn-fetch-dialog{max-width:520px}.imn-candidates{max-height:min(320px,50dvh);overflow:auto;padding:0;margin:12px 0 0;list-style:none}.imn-candidates .imn-check{width:100%;padding:4px 8px;font-size:14px;overflow-wrap:anywhere}.imn-candidates li:hover{background:var(--dsw-alias-interactive-bg-hover);border-radius:var(--dsw-radius-md)}
     .imn-model-entry{display:grid;grid-template-columns:28px minmax(0,1fr);gap:6px;border:.5px solid var(--dsw-alias-border-l4);border-radius:var(--dsw-radius-lg);padding:6px;align-items:start}.imn-model-entry .imn-model{border:0;padding:0}.imn .imn-drag{padding:0;width:28px;height:28px;border:0;cursor:grab;color:var(--dsw-alias-label-tertiary)}.imn .imn-model-body .imn-resolution-switch{display:block;padding:2px;border:0;width:36px;height:20px;border-radius:999px;background:var(--dsw-alias-border-l3)}.imn .imn-model-body .imn-resolution-switch[aria-checked=true]{background:var(--dsw-alias-brand-primary)}.imn .imn-model-body strong{font-size:12px;font-weight:500}
     .imn .gallery{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));gap:8px}.imn .gallery img{width:100%;max-height:28rem;object-fit:contain}
+    .imn .imn-media{display:flex;flex-direction:column;align-items:flex-start;min-width:0;gap:4px;margin:0}.imn .imn-media img{display:block}.imn .imn-download{display:inline-flex;align-items:center;min-height:36px;color:var(--dsw-alias-label-primary);text-decoration:underline;text-underline-offset:3px}.imn .imn-samples{margin-top:8px}
     /* Compose within the two flex groups in DSH InputBar. Let them wrap before
        trading away either picker, leaving the native model its preferred width. */
     [data-composer-card] div:has(>div>.imn-composer){flex:1 0 auto;max-width:100%;flex-wrap:wrap;justify-content:flex-end}
@@ -179,6 +180,21 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
       return {expanded, toggle:id=>setExpanded(ids=>ids.includes(id)?ids.filter(x=>x!==id):[...ids,id]),dragging,start,target,over,preview,
         end(){start(null);over(null);}};
     }
+    function outputEditor(item, update, position) {
+      const outputs = item.outputTypes ?? ['image'];
+      const label = t('输出类型','Output types');
+      const options = [['image', t('图片','Image')], ['gif', 'GIF']];
+      return h('fieldset',{'aria-label':label+' '+position},
+        h('legend',{className:ms('modelFieldLabel')},label),
+        h('div',{className:ms('modelInputChoices')},...options.map(([type, name]) => {
+          const checked = outputs.includes(type);
+          const disabled = checked && outputs.length === 1;
+          return h(ui.Checkbox,{key:type,label:name,checked,disabled,onChange:enabled=>{
+            if (disabled && !enabled) return;
+            update({outputTypes:options.map(([value])=>value).filter(value=>value===type?enabled:outputs.includes(value))});
+          }});
+        })));
+    }
     function modelRow(item, update, remove, apiModel, rows, reorder, editor) {
       const index = rows.indexOf(item), position = index + 1;
       const key = apiModel ? rowKey(item) : item.id;
@@ -210,9 +226,9 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
           h('button',{type:'button',className:ms('iconButton','iconButtonDanger'),'aria-label':t('删除模型','Delete model')+' '+position,title:t('删除模型','Delete model'),onClick:remove},h(ui.IconTrashOutlineRegular,{size:14})),
           idError && h('small',{id:`imn-id-${key}`,className:ms('error'),style:{gridColumn:'1 / -1'}},idError),
           h('label',{className:ms('modelField','modelName')},h('span',{className:ms('modelFieldLabel','modelNameLabel')},name),input(name,item.name||'',{readOnly:!apiModel,onFocus:()=>{if(!expanded)editor.toggle(key);},onChange:e=>update({name:e.target.value})})),
-          expanded && h('div',{className:ms('modelAdvanced')},h('fieldset',{className:ms('modelInputTypes'),'aria-label':t('输入类型','Input types')+' '+position},
+          expanded && h('div',{className:ms('modelAdvanced')},h('div',{className:ms('modelTypes')},h('fieldset',{'aria-label':t('输入类型','Input types')+' '+position},
             h('legend',{className:ms('modelFieldLabel')},t('输入类型','Input types')),h('div',{className:ms('modelInputChoices')},
-              h(ui.Checkbox,{label:t('文本','Text'),checked:true,disabled:true}),h(ui.Checkbox,{label:t('图片','Image'),checked:imageAllowed&&(item.supportsImages??!apiModel),disabled:!imageAllowed,onChange:supportsImages=>update({supportsImages})}))),resolutionEditor(item,update,position))));
+              h(ui.Checkbox,{label:t('文本','Text'),checked:true,disabled:true}),h(ui.Checkbox,{label:t('图片','Image'),checked:imageAllowed&&(item.supportsImages??!apiModel),disabled:!imageAllowed,onChange:supportsImages=>update({supportsImages})}))),apiModel&&outputEditor(item,update,position)),resolutionEditor(item,update,position))));
     }
     function Connection({c,update,remove,editing,toggle}){
       const [customOpen,setCustomOpen]=R.useState(!c.url),[catalog,setCatalog]=R.useState(null),[busy,work]=R.useState(false),[err,fail]=R.useState('');
@@ -298,13 +314,77 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
         button(t('添加提供商','Add provider'),addConnection,false,'imn-add-provider'),
         h('div',{className:'imn-editor-actions'},h('p',{role:'status'},invalidMessage||msg),button(t('保存配置','Save settings'),save,busy||!!invalidRow||!!invalidProvider||(folderChanged&&cfg.workflows.some(w=>w.path)),'imn-primary'))));
     }
-    function Card({block,sessionId}){const [fresh,set]=R.useState(null),[error,fail]=R.useState('');
-      const message=(block.content||[]).filter(x=>x.type==='text').map(x=>x.text).join('\n');let result;
-      try{result=JSON.parse(message);}catch{result={};}const original={...result,...block.meta},id=original.task_id;
-      const active=x=>['queued','running','cancelling'].includes(x);const route='task?'+query(sessionId,id);
-      R.useEffect(()=>{let live=true,timer;async function poll(){try{const {task:x}=await request(route);if(!live)return;if(!x)throw Error(t('未找到任务','Task not found'));set(x);fail('');if(active(x.status))timer=setTimeout(poll,1800);}catch(e){if(live){fail(e.message);timer=setTimeout(poll,7000);}}}if(id&&active(original.status))void poll();return()=>{live=false;clearTimeout(timer);};},[route,id,original.status]);
-      const task=fresh?.task_id===id?fresh:original;const images=task.images||[];
-      return h('section',{className:'imn'},sheet(),h('strong',null,'Imagen'),h('p',{role:'status'},task.error||error||task.progress||task.status||(block.isError?message:t('生成中…','Generating…'))),active(task.status)&&id&&button(t('请求取消','Request cancellation'),async()=>{try{set((await request(route,post({action:'cancel'}))).task);}catch(e){fail(e.message);}}),h('div',{className:'gallery'},...images.map((ref,i)=>{const aid=ref.attachmentId||ref.attachment_id;const src=base+'image?'+new URLSearchParams({session:sessionId,id,attachment:aid});return h('a',{key:aid,href:src,target:'_blank',rel:'noopener'},h('img',{src,alt:ref.name||'Imagen '+(i+1)}));})));}
+    const activeTask=status=>['queued','running','cancelling'].includes(status);
+    const mediaUrl=(kind,session,id,attachment)=>base+kind+'?'+new URLSearchParams({session,id,attachment});
+    function SampledFrame({frame, loadImage}) {
+      const {attachment,timeMs}=frame;
+      const [loaded,setLoaded]=R.useState(null);
+      R.useEffect(()=>{
+        let live=true;
+        if(loadImage)Promise.resolve().then(()=>loadImage(attachment)).then(url=>{if(live)setLoaded({id:attachment.attachmentId,url});},()=>{});
+        return ()=>{live=false;};
+      },[attachment,loadImage]);
+      const src=loadImage&&loaded?.id===attachment.attachmentId?loaded.url:null;
+      const label=t(`${timeMs} 毫秒`,`${timeMs} ms`);
+      return h('figure',{className:'imn-media'},src&&h('a',{href:src,target:'_blank',rel:'noopener'},
+        h('img',{src,alt:t(`GIF 帧：${label}`,`GIF frame at ${label}`)})),h('figcaption',null,label));
+    }
+    function Card({block,sessionId,loadImage}) {
+      const [fresh,set]=R.useState(null),[error,fail]=R.useState(null);
+      const content=block.content||[],texts=content.filter(x=>x.type==='text');
+      let summary;
+      try{summary=JSON.parse(texts[0]?.text);}catch{summary={};}
+      const original={...summary,...block.meta},id=original.task_id;
+      const belongsHere=[summary?.session_id,block.meta?.session_id].every(owner=>owner===undefined||owner===sessionId);
+      const route=belongsHere&&sessionId&&id?'task?'+query(sessionId,id):null;
+      R.useEffect(()=>{
+        if(!route||!activeTask(original.status))return;
+        let live=true,timer;
+        const controller=new AbortController();
+        async function poll(){
+          try{
+            const {task}=await request(route,{signal:controller.signal});
+            if(!live)return;
+            if(!task){fail({route,message:t('未找到任务','Task not found')});return;}
+            set({route,task});fail(null);
+            if(activeTask(task.status))timer=setTimeout(poll,1800);
+          }catch(e){if(live){fail({route,message:e.message});timer=setTimeout(poll,7000);}}
+        }
+        void poll();
+        return ()=>{live=false;clearTimeout(timer);controller.abort();};
+      },[route,original.status]);
+      const task=activeTask(original.status)&&fresh?.route===route&&fresh.task?.task_id===id?fresh.task:original;
+      const animations=Array.isArray(task.animations)?task.animations:[];
+      const images=!animations.length&&task.images_are!=='first_frames'&&Array.isArray(task.images)?task.images:[];
+      const imageBlocks=new Map(content.filter(x=>x.type==='image').map(({attachment})=>[attachment?.attachmentId,attachment]));
+      const frames=route&&Array.isArray(task.frames)?task.frames.flatMap(frame=>{
+        const attachment=frame?.attachment??imageBlocks.get(frame?.attachment_id),timeMs=frame?.timeMs??frame?.time_ms;
+        return attachment?.attachmentId&&Number.isFinite(timeMs)?[{attachment,timeMs}]:[];
+      }):[];
+      const stills=route?images.flatMap((ref,i)=>{
+        const aid=typeof ref==='string'?ref:ref?.attachmentId||ref?.attachment_id;
+        if(!aid)return [];
+        const src=mediaUrl('image',sessionId,id,aid);
+        return [h('a',{key:aid,href:src,target:'_blank',rel:'noopener'},h('img',{src,alt:ref.name||'Imagen '+(i+1)}))];
+      }):[];
+      const gifs=route&&task.status==='completed'?animations.flatMap(animation=>{
+        const file=animation?.file;
+        if(!file?.attachmentId||!file.name)return [];
+        const src=mediaUrl('animation',sessionId,id,file.attachmentId);
+        const download=t('下载 GIF','Download GIF');
+        return [h('figure',{key:file.attachmentId,className:'imn-media'},h('img',{src,alt:file.name}),
+          h('a',{className:'imn-download',href:src,download:file.name,'aria-label':`${download}: ${file.name}`},download))];
+      }):[];
+      const problem=!belongsHere?t('任务属于另一个会话','Task belongs to another session'):error?.route===route?error.message:null;
+      return h('section',{className:'imn'},sheet(),h('strong',null,'Imagen'),
+        h('p',{role:'status'},task.error||problem||task.progress||task.status||(block.isError?texts.map(x=>x.text).join('\n'):t('生成中…','Generating…'))),
+        activeTask(task.status)&&route&&!problem&&button(t('请求取消','Request cancellation'),async()=>{
+          try{set({route,task:(await request(route,post({action:'cancel'}))).task});}catch(e){fail({route,message:e.message});}
+        }),
+        h('div',{className:'gallery'},...stills,...gifs),
+        frames.length>0&&h('div',{className:'gallery imn-samples'},...frames.map((frame,i)=>
+          h(SampledFrame,{key:`${route}:${frame.attachment.attachmentId}:${i}`,frame,loadImage}))));
+    }
     const slot=(name,props,view)=>ctx.slots.inject(name,()=>ctx.slots.register({name,...props},view));
     slot('conversation.input.right',{id:'imagen',order:120,inject:sessionId=>({sessionId})},Composer);
     slot('plugins.bundle.config',{key:pkg},Settings);
