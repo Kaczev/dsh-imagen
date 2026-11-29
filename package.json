@@ -1,6 +1,6 @@
 {
   "name": "@kaczev/dsh-imagen",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Generate and edit images with OpenAI-compatible APIs or configured ComfyUI workflows.",
   "license": "MIT",
   "repository": {

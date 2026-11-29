@@ -1,5 +1,6 @@
 # Imagen
 
+- [README](README.md) covers installation, configuration, and use in a conversation.
 - [Host entry](index.js) registers the skills, providers and HTTP routes.
 - [Configuration](host/config.mjs) manages credentials and session selections.
 - [Tools](host/tools.mjs) controls skill-based access, task ownership and image delivery.
