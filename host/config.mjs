@@ -32,6 +32,7 @@ export const Config = Schema.object({
     path: Schema.string(), resolutions: presetSchema,
     graph: Schema.object({}).loose(), bindings: Schema.object({}).loose(),
   })).default([]),
+  lastSelection: Schema.object({ id: Schema.string(), resolution: Schema.number() }),
   kreaEnabled: Schema.boolean().default(false),
   background: Schema.boolean().default(false),
 }).volatile();
@@ -66,7 +67,10 @@ export function validateConfig(input) {
     if (!bindings || typeof bindings !== 'object' || Array.isArray(bindings)) throw Error(`Workflow ${item.name} needs a bindings object.`);
     return { id: item.id, name: item.name, url, graph, bindings, resolutions:presets(item), resolutionEnabled:item.resolutionEnabled !== false, supportsImages:item.supportsImages !== false && Boolean(bindings.images?.length) };
   });
-  return { connections, workflows, workflowFolder:String(input.workflowFolder || '').trim(), kreaEnabled: input.kreaEnabled === true, background: input.background === true };
+  const choice = input.lastSelection;
+  const lastSelection = typeof choice?.id === 'string' && choice.id
+    ? { id: choice.id, ...(Number.isSafeInteger(choice.resolution) ? { resolution: choice.resolution } : {}) } : undefined;
+  return { ...(lastSelection && { lastSelection }), connections, workflows, workflowFolder:String(input.workflowFolder || '').trim(), kreaEnabled: input.kreaEnabled === true, background: input.background === true };
 }
 
 export function createConfiguration(ctx, config, onSave = async () => {}) {
@@ -88,26 +92,34 @@ export function createConfiguration(ctx, config, onSave = async () => {}) {
     };
   }
   function selection(sessionId) {
-    const current = selections.get(String(sessionId)) || {};
+    const key = String(sessionId);
+    const current = selections.get(key) ?? lastSelection ?? {};
     const options = [];
     for (const connection of config.connections) for (const model of connection.models) options.push({ id: `api:${connection.id}:${model.id}`, name: model.name || model.id, providerName: connection.name, resolutionEnabled: model.resolutionEnabled !== false, kind: 'api', resolutions: model.resolutions, ratios: model.ratios, supportsImages: model.supportsImages });
     for (const workflow of config.workflows) options.push({ id: `comfy:${workflow.id}`, name: workflow.name, providerName: 'ComfyUI', resolutionEnabled: workflow.resolutionEnabled !== false, kind: 'comfy', resolutions: workflow.resolutions, ratios: [...presetRatios], supportsImages: workflow.supportsImages !== false && (workflow.bindings?.images || []).length > 0 });
-    if (current.id === 'off') return { id: 'off', resolution: '', options };
-    const active = options.find(option => option.id === current.id) || options[0];
-    return { id: active?.id || '', resolution: active ? (active.resolutionEnabled && active.resolutions.includes(current.resolution) ? current.resolution : active.resolutions[0]) : '', options };
+    const active = current.id === 'off' ? undefined : options.find(option => option.id === current.id) || options[0];
+    const id = active?.id ?? (current.id === 'off' ? 'off' : '');
+    const resolution = active ? (active.resolutionEnabled && active.resolutions.includes(current.resolution) ? current.resolution : active.resolutions[0]) : '';
+    if (!selections.has(key) && id) selections.set(key, { id, resolution });
+    return { id, resolution, options };
   }
   const selections = new Map();
+  let lastSelection = config.lastSelection;
   async function setSelection(sessionId, id, resolution) {
-    if (id === 'off') {
-      selections.set(String(sessionId), { id, resolution: '' });
-      return selection(sessionId);
+    let choice = { id };
+    if (id !== 'off') {
+      const active = selection(sessionId).options.find(option => option.id === id);
+      if (!active) throw Error('Unknown Imagen model or workflow.');
+      if (!active.resolutionEnabled) resolution = active.resolutions[0];
+      if (!active.resolutions.includes(resolution)) throw Error('Unsupported resolution for this model or workflow.');
+      choice.resolution = resolution;
     }
-    const { options } = await selection(sessionId);
-    const active = options.find(option => option.id === id);
-    if (!active) throw Error('Unknown Imagen model or workflow.');
-    if (!active.resolutionEnabled) resolution = active.resolutions[0];
-    if (!active.resolutions.includes(resolution)) throw Error('Unsupported resolution for this model or workflow.');
-    selections.set(String(sessionId), { id, resolution });
+    const editor = ctx.get('configEditor');
+    const entry = ctx.fiber.entry;
+    if (!editor || entry === undefined) throw Error('Configuration cannot be saved in this profile.');
+    await editor.edit(entry, current => ({ ...current, lastSelection: choice }));
+    lastSelection = choice;
+    selections.set(String(sessionId), choice);
     return selection(sessionId);
   }
   function getSelection(sessionId) {
@@ -143,7 +155,8 @@ export function createConfiguration(ctx, config, onSave = async () => {}) {
     const editor = ctx.get('configEditor');
     const entry = ctx.fiber.entry;
     if (!editor || entry === undefined) throw Error('Configuration cannot be saved in this profile.');
-    await editor.edit(entry, () => clean);
+    delete clean.lastSelection; // Settings forms do not own the composer's last choice.
+    await editor.edit(entry, current => ({ ...clean, ...(current?.lastSelection && { lastSelection: current.lastSelection }) }));
     config = clean;
     for (const old of previous) {
       if (!clean.connections.some(row => row.id === old.id && row.url === old.url)) await ctx.credentials.deleteRecord(keyFor(old.id, old.url));

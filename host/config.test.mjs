@@ -16,7 +16,7 @@ test('selection route refreshes only the changed session after a successful save
   const routes = new Map();
   const ctx = {
     connection: {fetch: {register(route) { routes.set(route.path, route.fetch); return () => routes.delete(route.path); }}},
-    logger: {warn() {}},
+    logger: {warn() {}}, fiber: {entry:'imagen'}, get: () => ({edit: async (_, change) => change({})}),
   };
   const api = installApi(ctx, validateConfig(fixture()));
   const refreshed = [];
@@ -24,7 +24,9 @@ test('selection route refreshes only the changed session after a successful save
   const post = id => routes.get('/api/imagen/selection')(new Request('http://localhost/api/imagen/selection?session=A', {
     method: 'POST', body: JSON.stringify({id, resolution: 2048}),
   }));
+  assert.equal(api.state.selection('B').id, 'api:provider:a');
   assert.equal((await post('off')).status, 200);
+  assert.equal(api.state.selection('C').id, 'off');
   assert.equal((await post('missing')).status, 400);
   assert.deepEqual(refreshed, [['A', 'off']]);
   assert.equal(api.state.selection('B').id, 'api:provider:a');
@@ -40,10 +42,24 @@ function fixture() {
   ] };
 }
 
+test('new sessions inherit the last explicit choice after settings saves and host restarts', async () => {
+  let stored = fixture();
+  const ctx = {fiber:{entry:'imagen'},get:()=>({edit:async(_,apply)=>{stored=apply(stored);}})};
+  const start = () => createConfiguration(ctx, validateConfig(structuredClone(stored)));
+  const state = start();
+  const staleForm = await state.publicConfig();
+  for (const [id, resolution] of [['api:provider:a',4096],[`comfy:${workflowId('test.json')}`,1280],['off','']]) {
+    await state.setSelection('active', id, resolution);
+    await state.save(staleForm);
+    const restored = start().selection('new');
+    assert.deepEqual([restored.id, restored.resolution], [id,resolution]);
+  }
+});
+
 test('numeric settings round-trip through selection and save without modifying source data', async () => {
   const original = fixture();
   let persisted;
-  const ctx = {fiber:{entry:'imagen'},get:()=>({edit:async(_,apply)=>{persisted=apply();}})};
+  const ctx = {fiber:{entry:'imagen'},get:()=>({edit:async(_,apply)=>{persisted=apply(persisted);}})};
   const state = createConfiguration(ctx,validateConfig(original));
   assert.equal(state.getSelection('s').resolution,2048);
   const visible = await state.publicConfig();
