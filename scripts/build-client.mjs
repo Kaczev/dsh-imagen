@@ -4,13 +4,13 @@ import { readFile, writeFile } from 'node:fs/promises';
 const root = new URL('../', import.meta.url);
 const read = path => readFile(new URL(path, root), 'utf8');
 const entry = await read('client/plugin.js');
-const source = await Promise.all([...entry.matchAll(/^([ \t]*)\/\/ @include (model-[\w.-]+)$/gm)].map(async match => {
-  const fragment = (await read(`client/${match[2]}`)).trimEnd();
+const source = await Promise.all([...entry.matchAll(/^[ \t]*\/\/ @include (model-select\.js|tool-views\.js)$/gm)].map(async match => {
+  const fragment = (await read(`client/${match[1]}`)).trimEnd();
   return [match[0], fragment];
 }));
 let bundle = entry;
 for (const [marker, fragment] of source) bundle = bundle.replace(marker, () => fragment);
-for (const filename of ['model-select.css', 'model-settings.css']) {
+for (const filename of ['model-select.css', 'model-settings.css', 'tool-views.css']) {
   const marker = JSON.stringify(`@include ${filename}`);
   if (!bundle.includes(marker)) throw new Error(`Missing stylesheet marker for ${filename}`);
   const css = await read(`client/${filename}`);

@@ -20,8 +20,6 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
     .imn-model{min-width:0;border:.5px solid var(--dsw-alias-border-l4);border-radius:var(--dsw-radius-lg);padding:6px}.imn-model summary{list-style:none;display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr) 28px;align-items:center;gap:6px;cursor:pointer}.imn-model summary::-webkit-details-marker{display:none}.imn-model-value{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:30px}.imn-model[open] .imn-disclosure{transform:rotate(90deg)}.imn-model-body{gap:12px;padding:16px 4px 6px}.imn small,.imn [role=status]{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary);overflow-wrap:anywhere}.imn [role=status]{margin:0}.imn [role=status]:empty{display:none}
     .imn-fetch-dialog{max-width:520px}.imn-candidates{max-height:min(320px,50dvh);overflow:auto;padding:0;margin:12px 0 0;list-style:none}.imn-candidates .imn-check{width:100%;padding:4px 8px;font-size:14px;overflow-wrap:anywhere}.imn-candidates li:hover{background:var(--dsw-alias-interactive-bg-hover);border-radius:var(--dsw-radius-md)}
     .imn-model-entry{display:grid;grid-template-columns:28px minmax(0,1fr);gap:6px;border:.5px solid var(--dsw-alias-border-l4);border-radius:var(--dsw-radius-lg);padding:6px;align-items:start}.imn-model-entry .imn-model{border:0;padding:0}.imn .imn-drag{padding:0;width:28px;height:28px;border:0;cursor:grab;color:var(--dsw-alias-label-tertiary)}.imn .imn-model-body .imn-resolution-switch{display:block;padding:2px;border:0;width:36px;height:20px;border-radius:999px;background:var(--dsw-alias-border-l3)}.imn .imn-model-body .imn-resolution-switch[aria-checked=true]{background:var(--dsw-alias-brand-primary)}.imn .imn-model-body strong{font-size:12px;font-weight:500}
-    .imn .gallery{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));gap:8px}.imn .gallery img{width:100%;max-height:28rem;object-fit:contain}
-    .imn .imn-media{display:flex;flex-direction:column;align-items:flex-start;min-width:0;gap:4px;margin:0}.imn .imn-media img{display:block}.imn .imn-download{display:inline-flex;align-items:center;min-height:36px;color:var(--dsw-alias-label-primary);text-decoration:underline;text-underline-offset:3px}.imn .imn-samples{margin-top:8px}
     /* Compose within the two flex groups in DSH InputBar. Let them wrap before
        trading away either picker, leaving the native model its preferred width. */
     [data-composer-card] div:has(>div>.imn-composer){flex:1 0 auto;max-width:100%;flex-wrap:wrap;justify-content:flex-end}
@@ -29,7 +27,7 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
     [data-composer-card] div:has(>.imn-composer)>:not(.imn-composer){flex:0 1 auto;max-width:100%}
     .imn-composer{display:flex;justify-content:flex-end;flex:1 0 104px;width:104px;min-width:min(104px,100%);max-width:190px;container-type:inline-size}
     .imn-composer[data-state=off]{min-width:32px;width:32px;flex-basis:32px;max-width:100px}
-    @media(hover:hover){.imn :where(button:not([class]),button[class=""],button[class^="imn-"]):not(:disabled):hover{background:var(--dsw-alias-interactive-bg-hover)}.imn .imn-primary:hover{background:var(--dsw-alias-button-primary-hover)}}` + "@include model-select.css" + "@include model-settings.css";
+    @media(hover:hover){.imn :where(button:not([class]),button[class=""],button[class^="imn-"]):not(:disabled):hover{background:var(--dsw-alias-interactive-bg-hover)}.imn .imn-primary:hover{background:var(--dsw-alias-button-primary-hover)}}` + "@include model-select.css" + "@include model-settings.css" + "@include tool-views.css";
   const post=body=>({method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
   async function request(path,init){
     const response=await fetch(base+path,{cache:'no-store',credentials:'same-origin',...init});
@@ -314,80 +312,12 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
         button(t('添加提供商','Add provider'),addConnection,false,'imn-add-provider'),
         h('div',{className:'imn-editor-actions'},h('p',{role:'status'},invalidMessage||msg),button(t('保存配置','Save settings'),save,busy||!!invalidRow||!!invalidProvider||(folderChanged&&cfg.workflows.some(w=>w.path)),'imn-primary'))));
     }
-    const activeTask=status=>['queued','running','cancelling'].includes(status);
-    const mediaUrl=(kind,session,id,attachment)=>base+kind+'?'+new URLSearchParams({session,id,attachment});
-    function SampledFrame({frame, loadImage}) {
-      const {attachment,timeMs}=frame;
-      const [loaded,setLoaded]=R.useState(null);
-      R.useEffect(()=>{
-        let live=true;
-        if(loadImage)Promise.resolve().then(()=>loadImage(attachment)).then(url=>{if(live)setLoaded({id:attachment.attachmentId,url});},()=>{});
-        return ()=>{live=false;};
-      },[attachment,loadImage]);
-      const src=loadImage&&loaded?.id===attachment.attachmentId?loaded.url:null;
-      const label=t(`${timeMs} 毫秒`,`${timeMs} ms`);
-      return h('figure',{className:'imn-media'},src&&h('a',{href:src,target:'_blank',rel:'noopener'},
-        h('img',{src,alt:t(`GIF 帧：${label}`,`GIF frame at ${label}`)})),h('figcaption',null,label));
-    }
-    function Card({block,sessionId,loadImage}) {
-      const [fresh,set]=R.useState(null),[error,fail]=R.useState(null);
-      const content=block.content||[],texts=content.filter(x=>x.type==='text');
-      let summary;
-      try{summary=JSON.parse(texts[0]?.text);}catch{summary={};}
-      const original={...summary,...block.meta},id=original.task_id;
-      const belongsHere=[summary?.session_id,block.meta?.session_id].every(owner=>owner===undefined||owner===sessionId);
-      const route=belongsHere&&sessionId&&id?'task?'+query(sessionId,id):null;
-      R.useEffect(()=>{
-        if(!route||!activeTask(original.status))return;
-        let live=true,timer;
-        const controller=new AbortController();
-        async function poll(){
-          try{
-            const {task}=await request(route,{signal:controller.signal});
-            if(!live)return;
-            if(!task){fail({route,message:t('未找到任务','Task not found')});return;}
-            set({route,task});fail(null);
-            if(activeTask(task.status))timer=setTimeout(poll,1800);
-          }catch(e){if(live){fail({route,message:e.message});timer=setTimeout(poll,7000);}}
-        }
-        void poll();
-        return ()=>{live=false;clearTimeout(timer);controller.abort();};
-      },[route,original.status]);
-      const task=activeTask(original.status)&&fresh?.route===route&&fresh.task?.task_id===id?fresh.task:original;
-      const animations=Array.isArray(task.animations)?task.animations:[];
-      const images=!animations.length&&task.images_are!=='first_frames'&&Array.isArray(task.images)?task.images:[];
-      const imageBlocks=new Map(content.filter(x=>x.type==='image').map(({attachment})=>[attachment?.attachmentId,attachment]));
-      const frames=route&&Array.isArray(task.frames)?task.frames.flatMap(frame=>{
-        const attachment=frame?.attachment??imageBlocks.get(frame?.attachment_id),timeMs=frame?.timeMs??frame?.time_ms;
-        return attachment?.attachmentId&&Number.isFinite(timeMs)?[{attachment,timeMs}]:[];
-      }):[];
-      const stills=route?images.flatMap((ref,i)=>{
-        const aid=typeof ref==='string'?ref:ref?.attachmentId||ref?.attachment_id;
-        if(!aid)return [];
-        const src=mediaUrl('image',sessionId,id,aid);
-        return [h('a',{key:aid,href:src,target:'_blank',rel:'noopener'},h('img',{src,alt:ref.name||'Imagen '+(i+1)}))];
-      }):[];
-      const gifs=route&&task.status==='completed'?animations.flatMap(animation=>{
-        const file=animation?.file;
-        if(!file?.attachmentId||!file.name)return [];
-        const src=mediaUrl('animation',sessionId,id,file.attachmentId);
-        const download=t('下载 GIF','Download GIF');
-        return [h('figure',{key:file.attachmentId,className:'imn-media'},h('img',{src,alt:file.name}),
-          h('a',{className:'imn-download',href:src,download:file.name,'aria-label':`${download}: ${file.name}`},download))];
-      }):[];
-      const problem=!belongsHere?t('任务属于另一个会话','Task belongs to another session'):error?.route===route?error.message:null;
-      return h('section',{className:'imn'},sheet(),h('strong',null,'Imagen'),
-        h('p',{role:'status'},task.error||problem||task.progress||task.status||(block.isError?texts.map(x=>x.text).join('\n'):t('生成中…','Generating…'))),
-        activeTask(task.status)&&route&&!problem&&button(t('请求取消','Request cancellation'),async()=>{
-          try{set({route,task:(await request(route,post({action:'cancel'}))).task});}catch(e){fail({route,message:e.message});}
-        }),
-        h('div',{className:'gallery'},...stills,...gifs),
-        frames.length>0&&h('div',{className:'gallery imn-samples'},...frames.map((frame,i)=>
-          h(SampledFrame,{key:`${route}:${frame.attachment.attachmentId}:${i}`,frame,loadImage}))));
-    }
+    // @include tool-views.js
+    const {GenerateView,TaskView} = createImagenToolViews({R,t,glyph,base,request,post,query,sheet});
     const slot=(name,props,view)=>ctx.slots.inject(name,()=>ctx.slots.register({name,...props},view));
     slot('conversation.input.right',{id:'imagen',order:120,inject:sessionId=>({sessionId})},Composer);
     slot('plugins.bundle.config',{key:pkg},Settings);
-    for(const key of ['imagen_generate','imagen_task'])slot('tool.call.toolview',{key,inject:sessionId=>({sessionId})},Card);
+    slot('tool.call.toolview',{key:'imagen_generate',inject:sessionId=>({sessionId})},GenerateView);
+    slot('tool.call.toolview',{key:'imagen_task',inject:sessionId=>({sessionId})},TaskView);
   }};
 }});

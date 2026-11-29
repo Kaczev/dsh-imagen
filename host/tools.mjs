@@ -17,6 +17,7 @@ const files = animations => animations.map(({file: attachment}) => ({type:'file'
 function summary(t) {
   return JSON.stringify({
     task_id:t.task_id, status:t.status,
+    ...(t.output_type && {output_type:t.output_type}),
     ...(t.error && {error:t.error}),
     ...(t.images.length && {images:t.images.map(r=>r.attachmentId)}),
     ...(t.animations?.length && {session_id:t.session_id, animations:t.animations, images_are:'first_frames'}),
@@ -136,6 +137,7 @@ export function installTools(ctx,{getSelection,workflowHasActiveTrigger,generate
     return {
       task_id:t.task_id,status:t.status,images:t.images??[],
       ...(t.animations?.length && {session_id:sessionId(agent), animations:t.animations}),
+      ...(t.output_type && {output_type:t.output_type}),
       ...(t.error && {error:t.error}),
       vision:t.images?.length ? await vision(ctx,agent,signal):false,
     };
@@ -145,7 +147,7 @@ export function installTools(ctx,{getSelection,workflowHasActiveTrigger,generate
     if (ctx.agents.get(sid)!==agent) return;
     const result=await value(agent,t);
     if (ctx.agents.get(sid)!==agent) return;
-    const msg=createUserMessage({source:{kind:'imagen-task',form:'notice',task_id:t.task_id,...(t.animations?.length && {session_id:sid})},content:output.render({},result)});
+    const msg=createUserMessage({source:{kind:'imagen-task',form:'notice',task_id:t.task_id,session_id:sid,...(result.images.length && {images:result.images})},content:output.render({},result)});
     if (agent.status==='idle') agent.followup(msg); else agent.inject(msg);
   }
   const makeTaskTool=admitted=>defineTool({
@@ -193,7 +195,7 @@ export function installTools(ctx,{getSelection,workflowHasActiveTrigger,generate
       const spec={prompt:args.prompt,images,count:args.count??(gif?1:2),...(gif && {type}),
         ...(args.aspect_ratio && {aspect_ratio:args.aspect_ratio}), ...(resolution!==undefined && {resolution})};
       if (hasTrigger) spec.lora_trigger_word = args.lora_trigger_word;
-      store.create(sid,{task_id:id,status:'running',model:s.name,prompt:args.prompt,count:spec.count,images:[]});
+      store.create(sid,{task_id:id,status:'running',output_type:type,model:s.name,prompt:args.prompt,count:spec.count,images:[]});
       running.set(id,{sid,controller});
       let detached=Boolean(s.background),timer;
       const abort=()=>controller.abort(exec.signal.reason);

@@ -579,8 +579,6 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
     .imn-model{min-width:0;border:.5px solid var(--dsw-alias-border-l4);border-radius:var(--dsw-radius-lg);padding:6px}.imn-model summary{list-style:none;display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr) 28px;align-items:center;gap:6px;cursor:pointer}.imn-model summary::-webkit-details-marker{display:none}.imn-model-value{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:30px}.imn-model[open] .imn-disclosure{transform:rotate(90deg)}.imn-model-body{gap:12px;padding:16px 4px 6px}.imn small,.imn [role=status]{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary);overflow-wrap:anywhere}.imn [role=status]{margin:0}.imn [role=status]:empty{display:none}
     .imn-fetch-dialog{max-width:520px}.imn-candidates{max-height:min(320px,50dvh);overflow:auto;padding:0;margin:12px 0 0;list-style:none}.imn-candidates .imn-check{width:100%;padding:4px 8px;font-size:14px;overflow-wrap:anywhere}.imn-candidates li:hover{background:var(--dsw-alias-interactive-bg-hover);border-radius:var(--dsw-radius-md)}
     .imn-model-entry{display:grid;grid-template-columns:28px minmax(0,1fr);gap:6px;border:.5px solid var(--dsw-alias-border-l4);border-radius:var(--dsw-radius-lg);padding:6px;align-items:start}.imn-model-entry .imn-model{border:0;padding:0}.imn .imn-drag{padding:0;width:28px;height:28px;border:0;cursor:grab;color:var(--dsw-alias-label-tertiary)}.imn .imn-model-body .imn-resolution-switch{display:block;padding:2px;border:0;width:36px;height:20px;border-radius:999px;background:var(--dsw-alias-border-l3)}.imn .imn-model-body .imn-resolution-switch[aria-checked=true]{background:var(--dsw-alias-brand-primary)}.imn .imn-model-body strong{font-size:12px;font-weight:500}
-    .imn .gallery{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));gap:8px}.imn .gallery img{width:100%;max-height:28rem;object-fit:contain}
-    .imn .imn-media{display:flex;flex-direction:column;align-items:flex-start;min-width:0;gap:4px;margin:0}.imn .imn-media img{display:block}.imn .imn-download{display:inline-flex;align-items:center;min-height:36px;color:var(--dsw-alias-label-primary);text-decoration:underline;text-underline-offset:3px}.imn .imn-samples{margin-top:8px}
     /* Compose within the two flex groups in DSH InputBar. Let them wrap before
        trading away either picker, leaving the native model its preferred width. */
     [data-composer-card] div:has(>div>.imn-composer){flex:1 0 auto;max-width:100%;flex-wrap:wrap;justify-content:flex-end}
@@ -588,7 +586,7 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
     [data-composer-card] div:has(>.imn-composer)>:not(.imn-composer){flex:0 1 auto;max-width:100%}
     .imn-composer{display:flex;justify-content:flex-end;flex:1 0 104px;width:104px;min-width:min(104px,100%);max-width:190px;container-type:inline-size}
     .imn-composer[data-state=off]{min-width:32px;width:32px;flex-basis:32px;max-width:100px}
-    @media(hover:hover){.imn :where(button:not([class]),button[class=""],button[class^="imn-"]):not(:disabled):hover{background:var(--dsw-alias-interactive-bg-hover)}.imn .imn-primary:hover{background:var(--dsw-alias-button-primary-hover)}}` + "\n/* Adapted from deepseek-ai/deepseek-harness, dsh-v0.2.2-rc.5 (9c2670d3), packages/client/ui-model-selection/src/client/ModelSelect.tsx. MIT; see DEEPSEEK-LICENSE. */\n.imn-ms-root {\n  position: relative;\n  min-width: 0;\n}\n\n/* Figma 313:14108 ToggleButton: 13/20 regular secondary label, 4px gap,\n   12px caption chevron; 28px chip height matches the sibling Plan /\n   Read-only selects in the same tool row. */\n.imn-ms-trigger {\n  anchor-name: var(--dsh-model-anchor);\n  display: flex;\n  align-items: center;\n  gap: 4px;\n  min-width: 0;\n  /* Preferred width: the composer measures this expanded seat against the\n     space the other controls leave, so the cap must not shrink with the row.\n     A row-relative cap would let the measured demand fall with the available\n     width, and the expanded text would then always fit. */\n  max-width: 360px;\n  height: 28px;\n  padding: 0 4px 0 8px;\n  border: none;\n  /* Rounded chip chrome, matching the sibling permission trigger. */\n  border-radius: var(--dsw-radius-sm);\n  outline: none;\n  background: transparent;\n  color: var(--dsw-alias-label-secondary);\n  font-size: 13px;\n  line-height: 20px;\n  font-weight: 400;\n  cursor: pointer;\n}\n\n@media (hover: hover) {\n  .imn-ms-trigger:hover:not(:disabled) {\n    background: var(--dsw-alias-interactive-bg-hover);\n  }\n}\n\n.imn-ms-trigger:focus-visible:not([data-selection-focus]) {\n  box-shadow: 0 0 0 2px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));\n}\n\n.imn-ms-trigger:disabled {\n  color: var(--dsw-alias-label-dimmed);\n  cursor: default;\n}\n\n.imn-ms-triggerLabel {\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n/* Effort value beside the model name (mock's 'High': same 13/20/400, caption\n   tone). Adaptive priority: the huge shrink factor makes the effort absorb\n   all deficit first — it ellipsizes away to nothing before the model name\n   loses a single pixel, and the chevron stays snug throughout. */\n.imn-ms-triggerEffort {\n  flex-shrink: 1000;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  color: var(--dsw-alias-label-caption);\n}\n\n/* The Models glyph replaces the text when the composer row cannot fit it. */\n.imn-ms-triggerIcon {\n  display: var(--dsh-composer-model-icon-display, none);\n  flex: 0 0 auto;\n}\n\n/* The composer measures expanded row demand and owns these display variables.\n   Outside a composer, the trigger retains its text. */\n.imn-ms-triggerLabel,\n.imn-ms-triggerEffort {\n  display: var(--dsh-composer-model-text-display, block);\n}\n\n.imn-ms-chevron {\n  flex: 0 0 auto;\n  color: var(--dsw-alias-label-caption);\n  transition: transform 120ms ease;\n}\n\n.imn-ms-chevronOpen {\n  transform: rotate(180deg);\n}\n\n/* The body portal escapes overflow ancestors. CSS anchors keep the card above\n   its trigger; layout viewport bounds do not shrink during pinch zoom. */\n.imn-ms-menu {\n  box-sizing: border-box;\n  position: fixed;\n  position-anchor: var(--dsh-model-anchor);\n  top: max(12px, var(--dsh-frame-overlay-top, 12px));\n  left: 12px;\n  /* Anchor insets stay linear because scroll compensation runs after layout. */\n  right: anchor(right);\n  bottom: calc(anchor(top) + 8px);\n  align-self: safe end;\n  justify-self: safe end;\n  margin: 0;\n  z-index: 1100;\n  display: flex;\n  flex-direction: column;\n  /* Rows size the card up to its visible bounds; longer names ellipsize. */\n  width: fit-content;\n  height: fit-content;\n  min-width: min(240px, calc(100vw - 24px));\n  max-width: min(420px, calc(100vw - 24px));\n  max-height: min(360px, calc(100dvh - 96px));\n  overflow: hidden;\n  padding: 4px;\n  /* Surface tokens match the Menu primitive card (ui-primitives\n   * Menu.module.css) so every dropdown reads as the same material. */\n  border: 0;\n  --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);\n  box-shadow: var(--dsw-elevation-prominent);\n  color: var(--dsw-alias-label-primary);\n  /* Elevated surface: the scrollbar thumb takes the l2 elevation tokens.\n     Declared here rather than on the scrolling `.imn-ms-groups` child so the\n     elevation choice sits with the surface; the custom properties inherit\n     down to whichever descendant actually scrolls (see ui-theme\n     styles/scrollbar.css for the rebinding contract). */\n  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);\n  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);\n}\n\n.imn-ms-status,\n.imn-ms-empty {\n  padding: 8px;\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.imn-ms-error,\n.imn-ms-warning {\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: 6px;\n  margin-bottom: 3px;\n  padding: 6px 7px;\n  border-radius: var(--dsw-radius-md);\n  background: var(--dsw-alias-interactive-bg-hover-danger);\n  color: var(--dsw-alias-state-error-primary);\n  font-size: 11px;\n  line-height: 16px;\n}\n\n.imn-ms-warning {\n  background: var(--dsw-alias-bg-module-platform);\n  color: var(--dsw-alias-state-warn-label);\n}\n\n.imn-ms-retry {\n  flex: 0 0 auto;\n  padding: 0;\n  border: none;\n  background: transparent;\n  color: inherit;\n  font: inherit;\n  font-weight: 600;\n  cursor: pointer;\n}\n\n.imn-ms-searchRow {\n  position: relative;\n  flex-shrink: 0;\n  margin: 2px 0 3px;\n}\n\n.imn-ms-searchRow .imn-ms-search {\n  display: flex;\n  height: auto;\n  padding: 5px 7px;\n  border: 0 solid transparent;\n  border-radius: var(--dsw-radius-md);\n  background: transparent;\n}\n\n.imn-ms-searchRow .imn-ms-searchWithQuery {\n  padding-right: 34px;\n}\n\n.imn-ms-searchClear {\n  position: absolute;\n  top: 50%;\n  right: 4px;\n  transform: translateY(-50%);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 24px;\n  height: 24px;\n  padding: 0;\n  border: none;\n  border-radius: 50%;\n  corner-shape: round;\n  background: transparent;\n  color: var(--dsw-alias-label-secondary);\n  cursor: pointer;\n}\n\n.imn-ms-searchClear:focus-visible {\n  outline: none;\n  background: var(--dsw-alias-interactive-bg-hover);\n}\n\n@media (hover: hover) {\n  .imn-ms-searchClear:hover {\n    outline: none;\n    background: var(--dsw-alias-interactive-bg-hover);\n  }\n}\n\n.imn-ms-searchRow .imn-ms-search:focus-within {\n  border-color: transparent;\n}\n\n.imn-ms-searchRow .imn-ms-search input {\n  padding: 0;\n  font-size: 12px;\n  line-height: normal;\n}\n\n@media (pointer: coarse) {\n  .imn-ms-searchRow .imn-ms-search input {\n    font-size: 16px;\n  }\n}\n\n.imn-ms-searchRow .imn-ms-search input::placeholder {\n  color: var(--dsw-alias-label-caption);\n}\n\n.imn-ms-groups:not([hidden]) {\n  min-height: 0;\n  overflow-x: hidden;\n  overflow-y: auto;\n}\n\n.imn-ms-option {\n  box-sizing: border-box;\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  width: auto;\n  min-width: 100%;\n  min-height: 34px;\n  padding: 5px 7px;\n  border: none;\n  border-radius: var(--dsw-radius-md);\n  outline: none;\n  background: transparent;\n  color: inherit;\n  text-align: left;\n  cursor: pointer;\n}\n\n.imn-ms-option:focus-visible,\n.imn-ms-optionActive:not(:disabled) {\n  background: var(--dsw-alias-interactive-bg-hover);\n}\n\n.imn-ms-modelOption {\n  max-width: 100%;\n}\n\n@media (hover: hover) {\n  .imn-ms-option:not(.imn-ms-modelOption):hover:not(:disabled) {\n    background: var(--dsw-alias-interactive-bg-hover);\n  }\n}\n\n/* Selection marker is the trailing check, not a fill — matches the Menu\n * primitive's selected treatment. */\n.imn-ms-selected {\n  background: transparent;\n}\n\n.imn-ms-option:disabled {\n  color: var(--dsw-alias-label-dimmed);\n  cursor: default;\n}\n\n.imn-ms-optionCopy {\n  display: flex;\n  flex: 1;\n  flex-direction: column;\n  min-width: 0;\n}\n\n.imn-ms-modelName {\n  overflow: hidden;\n  color: inherit;\n  font-size: 13px;\n  line-height: 18px;\n  font-weight: 400;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.imn-ms-badgedName {\n  display: inline-flex;\n  align-items: center;\n  max-width: 100%;\n  gap: 4px;\n  vertical-align: baseline;\n  white-space: nowrap;\n}\n\n.imn-ms-badgedNameText {\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n\n.imn-ms-badge {\n  flex: none;\n}\n\n.imn-ms-check {\n  display: grid;\n  place-items: center;\n  flex: 0 0 14px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.imn-ms-check svg {\n  width: 14px;\n  height: 14px;\n}\n\n/* Two-level root cells use the same compact rhythm as the model rows. */\n.imn-ms-cell {\n  box-sizing: border-box;\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  width: auto;\n  min-width: 100%;\n  height: 34px;\n  padding: 0 8px;\n  border: none;\n  border-radius: var(--dsw-radius-md);\n  background: transparent;\n  color: var(--dsw-alias-label-primary);\n  font-size: 13px;\n  line-height: 20px;\n  cursor: pointer;\n  text-align: left;\n  outline: none;\n}\n\n.imn-ms-cell:focus-visible {\n  background: var(--dsw-alias-interactive-bg-hover);\n}\n\n@media (hover: hover) {\n  .imn-ms-cell:hover {\n    background: var(--dsw-alias-interactive-bg-hover);\n  }\n}\n\n.imn-ms-cellLabel {\n  flex: 0 0 auto;\n  white-space: nowrap;\n}\n\n.imn-ms-cellValue {\n  flex: 1 1 auto;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  text-align: right;\n  color: var(--dsw-alias-label-tertiary);\n}\n\n.imn-ms-cellChevron {\n  flex: 0 0 auto;\n  width: 12px;\n  height: 12px;\n  color: var(--dsw-alias-menu-icon);\n}\n\n/* Imagen host trigger: preserve its image identity and compact label layout. */\n.imn-ms-root{display:flex;justify-content:flex-end;flex:1 0 104px;width:104px;min-width:min(104px,100%);max-width:190px;container-type:inline-size}\n.imn-ms-root[data-state=off]{min-width:32px;width:32px;flex-basis:32px;max-width:100px}\n.imn-ms-root .imn-ms-trigger{max-width:100%;padding-right:6px;flex:1 1 auto}\n.imn-ms-root .imn-ms-triggerIcon{display:block;flex:0 0 16px}\n.imn-ms-root .imn-ms-triggerLabel{display:block;flex:1 1 auto}\n.imn-ms-root .imn-ms-triggerEffort{flex:none}\n@container (max-width:110px){.imn-ms-root .imn-ms-chevron{display:none}}\n@container (max-width:60px){.imn-ms-root[data-state=off] .imn-ms-triggerLabel{display:none}}\n/* The menu is portaled into body, so anchor to its own trigger variables. */\n.imn-ms-menu{position:fixed;inset:max(12px,var(--dsh-frame-overlay-top,12px)) anchor(right) calc(anchor(top) + 8px) 12px}\n" + "\n/* Adapted from DSH 0.2.2-rc.5 ui-settings-models, ModelsSection.module.css. MIT. */\n.imn-ms-helpButton {\n  width: 16px;\n  height: 16px;\n  padding: 0;\n  border: 0.5px solid var(--dsw-alias-border-l3);\n  border-radius: 50%;\n  corner-shape: round;\n  background: transparent;\n  color: var(--dsw-alias-label-tertiary);\n  font: inherit;\n  font-size: 11px;\n  line-height: 15px;\n  text-align: center;\n  cursor: help;\n}\n\n.imn-ms-helpButton:focus-visible {\n  color: var(--dsw-alias-label-primary);\n  border-color: var(--dsw-alias-label-tertiary);\n}\n\n@media (hover: hover) {\n  .imn-ms-helpButton:hover {\n    color: var(--dsw-alias-label-primary);\n    border-color: var(--dsw-alias-label-tertiary);\n  }\n}\n\n\n.imn-ms-linkButton {\n  box-sizing: border-box;\n  display: inline-flex;\n  align-items: center;\n  height: 28px;\n  padding: 0 10px;\n  border: none;\n  border-radius: var(--dsw-radius-sm);\n  background: transparent;\n  color: var(--dsw-alias-label-tertiary);\n  font: inherit;\n  font-size: 12px;\n  line-height: 18px;\n  cursor: pointer;\n}\n\n@media (hover: hover) {\n  .imn-ms-linkButton:hover:not(:disabled) {\n    background: var(--dsw-alias-interactive-bg-hover);\n    color: var(--dsw-alias-label-secondary);\n  }\n}\n\n\n.imn-ms-modelCatalog {\n  position: relative;\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n  padding-top: 12px;\n  border-top: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.imn-ms-modelCatalogHeading {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n}\n\n.imn-ms-modelCatalogTitle {\n  font-size: 12px;\n  line-height: 18px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-secondary);\n}\n\n.imn-ms-modelCatalogMeta,\n.imn-ms-modelEmpty {\n  margin: 0;\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.imn-ms-modelList {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n}\n\n.imn-ms-modelListHead {\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: 12px;\n}\n\n.imn-ms-modelEntry {\n  container: imn-model-row / inline-size;\n  position: relative;\n  border: 0.5px solid var(--dsw-alias-border-l4);\n  border-radius: var(--dsw-radius-lg);\n  padding: 6px;\n}\n\n.imn-ms-modelRow {\n  display: grid;\n  grid-template-columns: auto minmax(0, 1.4fr) minmax(0, 1fr) auto auto;\n  align-items: center;\n  gap: 6px;\n}\n\n.imn-ms-modelName {\n  grid-column: 3;\n  grid-row: 1;\n}\n\n.imn-ms-modelNameLabel {\n  display: none;\n}\n\n@container imn-model-row (max-width: 440px) {\n  .imn-ms-modelRow {\n    grid-template-columns: auto minmax(0, 1fr) auto auto;\n  }\n\n  .imn-ms-modelRow .imn-ms-modelName {\n    display: none;\n    grid-column: 1 / -1;\n    grid-row: 2;\n    padding: 2px 4px 0;\n  }\n\n  .imn-ms-modelRow[data-expanded] .imn-ms-modelName {\n    display: flex;\n  }\n\n  .imn-ms-modelNameLabel {\n    display: block;\n  }\n}\n\n.imn-ms-modelDragHandle:not(:disabled) {\n  cursor: grab;\n}\n\n.imn-ms-modelEntry[data-dragging] {\n  opacity: 0.5;\n}\n\n.imn-ms-modelEntry[data-drop-target] {\n  z-index: 1;\n}\n\n.imn-ms-modelDragPreview {\n  background: var(--dsw-alias-bg-module-platform);\n}\n\n/* Each row owns half of the 8px gap so native drops reach the insertion line. */\n.imn-ms-modelEntry::before,\n.imn-ms-modelEntry::after {\n  content: '';\n  position: absolute;\n  z-index: 1;\n  left: 0;\n  right: 0;\n  height: 4px;\n}\n\n.imn-ms-modelEntry::before {\n  top: -4px;\n}\n\n.imn-ms-modelEntry::after {\n  bottom: -4px;\n}\n\n.imn-ms-modelEntry[data-drop-target='before']::before,\n.imn-ms-modelEntry[data-drop-target='after']::after {\n  height: 12px;\n  background:\n    linear-gradient(\n      55deg,\n      transparent calc(50% - 1px),\n      var(--dsw-alias-state-business-primary) calc(50% - 1px) calc(50% + 1px),\n      transparent calc(50% + 1px)\n    ) 0 0 / 5px 7px no-repeat,\n    linear-gradient(\n      125deg,\n      transparent calc(50% - 1px),\n      var(--dsw-alias-state-business-primary) calc(50% - 1px) calc(50% + 1px),\n      transparent calc(50% + 1px)\n    ) 0 5px / 5px 7px no-repeat,\n    linear-gradient(\n      var(--dsw-alias-state-business-primary) 0 0\n    ) 4px 5px / calc(100% - 4px) 2px no-repeat;\n}\n\n.imn-ms-modelEntry[data-drop-target='before']::before {\n  top: -10px;\n}\n\n.imn-ms-modelEntry[data-drop-target='after']::after {\n  bottom: -10px;\n}\n\n/* Square, label-free affordances: the row's own inputs carry the meaning, so\n   the actions stay glyphs and announce themselves through aria-label. */\n.imn-ms-iconButton {\n  box-sizing: border-box;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 28px;\n  height: 28px;\n  border: none;\n  border-radius: var(--dsw-radius-sm);\n  background: transparent;\n  color: var(--dsw-alias-label-tertiary);\n  cursor: pointer;\n}\n\n@media (hover: hover) {\n  .imn-ms-iconButton:hover:not(:disabled) {\n    background: var(--dsw-alias-interactive-bg-hover);\n    color: var(--dsw-alias-label-primary);\n  }\n}\n\n.imn-ms-iconButton:disabled {\n  cursor: default;\n  opacity: 0.4;\n}\n\n/* The delete glyph keeps the danger tint the rest of the section uses. */\n@media (hover: hover) {\n  .imn-ms-iconButtonDanger:hover:not(:disabled) {\n    background: var(--dsw-alias-interactive-bg-hover-danger);\n    color: var(--dsw-alias-state-error-primary);\n  }\n}\n\n.imn-ms-modelAdvanced {\n  display: grid;\n  grid-column: 1 / -1;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  gap: 8px;\n  padding: 2px 4px;\n}\n\n\n.imn-ms-modelField {\n  display: flex;\n  flex-direction: column;\n  min-width: 0;\n  gap: 4px;\n}\n\n.imn-ms-modelTypes {\n  grid-column: 1 / -1;\n  display: flex;\n  flex-wrap: wrap;\n  gap: 8px 32px;\n}\n\n.imn-ms-modelTypes fieldset {\n  min-width: 0;\n  margin: 0;\n  padding: 0;\n  border: none;\n}\n\n.imn-ms-modelTypes legend {\n  padding: 0;\n  margin-bottom: 4px;\n}\n\n.imn-ms-modelInputChoices {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 16px;\n  min-height: 32px;\n  align-items: center;\n}\n\n.imn-ms-modelFieldLabel {\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.imn-ms-modelReasoning {\n  grid-column: 1 / -1;\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  min-width: 0;\n}\n\n.imn-ms-modelReasoningLabel {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n}\n\n.imn-ms-modelReasoningHead {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n}\n\n.imn-ms-modelReasoningRow {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) auto;\n  align-items: center;\n  gap: 6px;\n}\n\n.imn-ms-modelReasoningRow .imn-ms-error {\n  grid-column: 1 / -1;\n}\n\n.imn-ms-modelEmpty {\n  padding: 12px;\n  border: 1px dashed var(--dsw-alias-border-l3);\n  border-radius: var(--dsw-radius-lg);\n  text-align: center;\n}\n\n.imn-ms-addModelButton {\n  box-sizing: border-box;\n  align-self: flex-start;\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  height: 28px;\n  padding: 0 10px;\n  border: 0.5px solid var(--dsw-alias-border-l3);\n  border-radius: var(--dsw-radius-sm);\n  background: transparent;\n  color: var(--dsw-alias-label-primary);\n  font: inherit;\n  font-size: 12px;\n  line-height: 18px;\n  cursor: pointer;\n}\n\n@media (hover: hover) {\n  .imn-ms-addModelButton:hover:not(:disabled) {\n    background: var(--dsw-alias-interactive-bg-hover);\n  }\n}\n\n.imn-ms-input {\n  box-sizing: border-box;\n  width: 100%;\n  height: 32px;\n  padding: 0 10px;\n  border: 0.5px solid var(--dsw-alias-border-l4);\n  border-radius: var(--dsw-radius-md);\n  font: inherit;\n  font-size: 14px;\n  line-height: 22px;\n  background: var(--dsw-alias-bg-layer-1);\n  color: var(--dsw-alias-label-primary);\n}\n\n/* Enum pickers hold a handful of short options; a field-width dropdown reads\n   as a text field the user is expected to fill. */\nselect.imn-ms-input {\n  max-width: 240px;\n  cursor: pointer;\n}\n\n.imn-ms-input:focus {\n  outline: none;\n  border-color: var(--dsw-alias-state-business-primary);\n}\n\n.imn-ms-input::placeholder {\n  color: var(--dsw-alias-label-dimmed);\n}\n\n.imn-ms-input:disabled {\n  opacity: 0.6;\n  cursor: default;\n}\n\n\n.imn-ms-selectInput {\n  appearance: none;\n  padding-right: 32px;\n  /* Data-URI SVGs cannot resolve CSS variables; #81858C is the caption gray\n     shared by both themes. */\n  background-image: url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5' stroke='%2381858C' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E\");\n  background-repeat: no-repeat;\n  background-position: right 12px center;\n  background-size: 12px 12px;\n}\n\n.imn-ms-error {\n  margin: 0;\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-state-error-primary);\n}\n\n\n.imn-ms-fetchDialog {\n  max-width: 520px;\n\n  /* The candidate list scrolls inside this dialog, an elevated surface, so the\n     scrollbar indirection is rebound here rather than on the scrolling child:\n     the elevation choice belongs with the surface and inherits down (see\n     ui-theme styles/scrollbar.imn-ms-css for the contract). */\n  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);\n  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);\n}\n\n.imn-ms-candidateToolbar {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  margin-bottom: 6px;\n}\n\n.imn-ms-candidateSearch {\n  min-width: 0;\n  flex: 1 1 240px;\n}\n\n.imn-ms-candidateList {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n  max-height: 320px;\n  margin: 0;\n  overflow-y: auto;\n  padding: 0;\n  list-style: none;\n}\n\n.imn-ms-candidate {\n  border-radius: var(--dsw-radius-md);\n}\n\n.imn-ms-candidateLabel {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  padding: 6px 8px;\n  cursor: pointer;\n}\n\n.imn-ms-candidateId {\n  flex: 1 1 auto;\n  min-width: 0;\n  font-family: var(--ds-font-family-code);\n  font-size: 13px;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.imn-ms-candidateEmpty {\n  margin: 24px 0;\n  color: var(--dsw-alias-label-secondary);\n  font-size: 13px;\n  line-height: 20px;\n  text-align: center;\n}\n";
+    @media(hover:hover){.imn :where(button:not([class]),button[class=""],button[class^="imn-"]):not(:disabled):hover{background:var(--dsw-alias-interactive-bg-hover)}.imn .imn-primary:hover{background:var(--dsw-alias-button-primary-hover)}}` + "\n/* Adapted from deepseek-ai/deepseek-harness, dsh-v0.2.2-rc.5 (9c2670d3), packages/client/ui-model-selection/src/client/ModelSelect.tsx. MIT; see DEEPSEEK-LICENSE. */\n.imn-ms-root {\n  position: relative;\n  min-width: 0;\n}\n\n/* Figma 313:14108 ToggleButton: 13/20 regular secondary label, 4px gap,\n   12px caption chevron; 28px chip height matches the sibling Plan /\n   Read-only selects in the same tool row. */\n.imn-ms-trigger {\n  anchor-name: var(--dsh-model-anchor);\n  display: flex;\n  align-items: center;\n  gap: 4px;\n  min-width: 0;\n  /* Preferred width: the composer measures this expanded seat against the\n     space the other controls leave, so the cap must not shrink with the row.\n     A row-relative cap would let the measured demand fall with the available\n     width, and the expanded text would then always fit. */\n  max-width: 360px;\n  height: 28px;\n  padding: 0 4px 0 8px;\n  border: none;\n  /* Rounded chip chrome, matching the sibling permission trigger. */\n  border-radius: var(--dsw-radius-sm);\n  outline: none;\n  background: transparent;\n  color: var(--dsw-alias-label-secondary);\n  font-size: 13px;\n  line-height: 20px;\n  font-weight: 400;\n  cursor: pointer;\n}\n\n@media (hover: hover) {\n  .imn-ms-trigger:hover:not(:disabled) {\n    background: var(--dsw-alias-interactive-bg-hover);\n  }\n}\n\n.imn-ms-trigger:focus-visible:not([data-selection-focus]) {\n  box-shadow: 0 0 0 2px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));\n}\n\n.imn-ms-trigger:disabled {\n  color: var(--dsw-alias-label-dimmed);\n  cursor: default;\n}\n\n.imn-ms-triggerLabel {\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n/* Effort value beside the model name (mock's 'High': same 13/20/400, caption\n   tone). Adaptive priority: the huge shrink factor makes the effort absorb\n   all deficit first — it ellipsizes away to nothing before the model name\n   loses a single pixel, and the chevron stays snug throughout. */\n.imn-ms-triggerEffort {\n  flex-shrink: 1000;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  color: var(--dsw-alias-label-caption);\n}\n\n/* The Models glyph replaces the text when the composer row cannot fit it. */\n.imn-ms-triggerIcon {\n  display: var(--dsh-composer-model-icon-display, none);\n  flex: 0 0 auto;\n}\n\n/* The composer measures expanded row demand and owns these display variables.\n   Outside a composer, the trigger retains its text. */\n.imn-ms-triggerLabel,\n.imn-ms-triggerEffort {\n  display: var(--dsh-composer-model-text-display, block);\n}\n\n.imn-ms-chevron {\n  flex: 0 0 auto;\n  color: var(--dsw-alias-label-caption);\n  transition: transform 120ms ease;\n}\n\n.imn-ms-chevronOpen {\n  transform: rotate(180deg);\n}\n\n/* The body portal escapes overflow ancestors. CSS anchors keep the card above\n   its trigger; layout viewport bounds do not shrink during pinch zoom. */\n.imn-ms-menu {\n  box-sizing: border-box;\n  position: fixed;\n  position-anchor: var(--dsh-model-anchor);\n  top: max(12px, var(--dsh-frame-overlay-top, 12px));\n  left: 12px;\n  /* Anchor insets stay linear because scroll compensation runs after layout. */\n  right: anchor(right);\n  bottom: calc(anchor(top) + 8px);\n  align-self: safe end;\n  justify-self: safe end;\n  margin: 0;\n  z-index: 1100;\n  display: flex;\n  flex-direction: column;\n  /* Rows size the card up to its visible bounds; longer names ellipsize. */\n  width: fit-content;\n  height: fit-content;\n  min-width: min(240px, calc(100vw - 24px));\n  max-width: min(420px, calc(100vw - 24px));\n  max-height: min(360px, calc(100dvh - 96px));\n  overflow: hidden;\n  padding: 4px;\n  /* Surface tokens match the Menu primitive card (ui-primitives\n   * Menu.module.css) so every dropdown reads as the same material. */\n  border: 0;\n  --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);\n  box-shadow: var(--dsw-elevation-prominent);\n  color: var(--dsw-alias-label-primary);\n  /* Elevated surface: the scrollbar thumb takes the l2 elevation tokens.\n     Declared here rather than on the scrolling `.imn-ms-groups` child so the\n     elevation choice sits with the surface; the custom properties inherit\n     down to whichever descendant actually scrolls (see ui-theme\n     styles/scrollbar.css for the rebinding contract). */\n  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);\n  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);\n}\n\n.imn-ms-status,\n.imn-ms-empty {\n  padding: 8px;\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.imn-ms-error,\n.imn-ms-warning {\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: 6px;\n  margin-bottom: 3px;\n  padding: 6px 7px;\n  border-radius: var(--dsw-radius-md);\n  background: var(--dsw-alias-interactive-bg-hover-danger);\n  color: var(--dsw-alias-state-error-primary);\n  font-size: 11px;\n  line-height: 16px;\n}\n\n.imn-ms-warning {\n  background: var(--dsw-alias-bg-module-platform);\n  color: var(--dsw-alias-state-warn-label);\n}\n\n.imn-ms-retry {\n  flex: 0 0 auto;\n  padding: 0;\n  border: none;\n  background: transparent;\n  color: inherit;\n  font: inherit;\n  font-weight: 600;\n  cursor: pointer;\n}\n\n.imn-ms-searchRow {\n  position: relative;\n  flex-shrink: 0;\n  margin: 2px 0 3px;\n}\n\n.imn-ms-searchRow .imn-ms-search {\n  display: flex;\n  height: auto;\n  padding: 5px 7px;\n  border: 0 solid transparent;\n  border-radius: var(--dsw-radius-md);\n  background: transparent;\n}\n\n.imn-ms-searchRow .imn-ms-searchWithQuery {\n  padding-right: 34px;\n}\n\n.imn-ms-searchClear {\n  position: absolute;\n  top: 50%;\n  right: 4px;\n  transform: translateY(-50%);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 24px;\n  height: 24px;\n  padding: 0;\n  border: none;\n  border-radius: 50%;\n  corner-shape: round;\n  background: transparent;\n  color: var(--dsw-alias-label-secondary);\n  cursor: pointer;\n}\n\n.imn-ms-searchClear:focus-visible {\n  outline: none;\n  background: var(--dsw-alias-interactive-bg-hover);\n}\n\n@media (hover: hover) {\n  .imn-ms-searchClear:hover {\n    outline: none;\n    background: var(--dsw-alias-interactive-bg-hover);\n  }\n}\n\n.imn-ms-searchRow .imn-ms-search:focus-within {\n  border-color: transparent;\n}\n\n.imn-ms-searchRow .imn-ms-search input {\n  padding: 0;\n  font-size: 12px;\n  line-height: normal;\n}\n\n@media (pointer: coarse) {\n  .imn-ms-searchRow .imn-ms-search input {\n    font-size: 16px;\n  }\n}\n\n.imn-ms-searchRow .imn-ms-search input::placeholder {\n  color: var(--dsw-alias-label-caption);\n}\n\n.imn-ms-groups:not([hidden]) {\n  min-height: 0;\n  overflow-x: hidden;\n  overflow-y: auto;\n}\n\n.imn-ms-option {\n  box-sizing: border-box;\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  width: auto;\n  min-width: 100%;\n  min-height: 34px;\n  padding: 5px 7px;\n  border: none;\n  border-radius: var(--dsw-radius-md);\n  outline: none;\n  background: transparent;\n  color: inherit;\n  text-align: left;\n  cursor: pointer;\n}\n\n.imn-ms-option:focus-visible,\n.imn-ms-optionActive:not(:disabled) {\n  background: var(--dsw-alias-interactive-bg-hover);\n}\n\n.imn-ms-modelOption {\n  max-width: 100%;\n}\n\n@media (hover: hover) {\n  .imn-ms-option:not(.imn-ms-modelOption):hover:not(:disabled) {\n    background: var(--dsw-alias-interactive-bg-hover);\n  }\n}\n\n/* Selection marker is the trailing check, not a fill — matches the Menu\n * primitive's selected treatment. */\n.imn-ms-selected {\n  background: transparent;\n}\n\n.imn-ms-option:disabled {\n  color: var(--dsw-alias-label-dimmed);\n  cursor: default;\n}\n\n.imn-ms-optionCopy {\n  display: flex;\n  flex: 1;\n  flex-direction: column;\n  min-width: 0;\n}\n\n.imn-ms-modelName {\n  overflow: hidden;\n  color: inherit;\n  font-size: 13px;\n  line-height: 18px;\n  font-weight: 400;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.imn-ms-badgedName {\n  display: inline-flex;\n  align-items: center;\n  max-width: 100%;\n  gap: 4px;\n  vertical-align: baseline;\n  white-space: nowrap;\n}\n\n.imn-ms-badgedNameText {\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n\n.imn-ms-badge {\n  flex: none;\n}\n\n.imn-ms-check {\n  display: grid;\n  place-items: center;\n  flex: 0 0 14px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.imn-ms-check svg {\n  width: 14px;\n  height: 14px;\n}\n\n/* Two-level root cells use the same compact rhythm as the model rows. */\n.imn-ms-cell {\n  box-sizing: border-box;\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  width: auto;\n  min-width: 100%;\n  height: 34px;\n  padding: 0 8px;\n  border: none;\n  border-radius: var(--dsw-radius-md);\n  background: transparent;\n  color: var(--dsw-alias-label-primary);\n  font-size: 13px;\n  line-height: 20px;\n  cursor: pointer;\n  text-align: left;\n  outline: none;\n}\n\n.imn-ms-cell:focus-visible {\n  background: var(--dsw-alias-interactive-bg-hover);\n}\n\n@media (hover: hover) {\n  .imn-ms-cell:hover {\n    background: var(--dsw-alias-interactive-bg-hover);\n  }\n}\n\n.imn-ms-cellLabel {\n  flex: 0 0 auto;\n  white-space: nowrap;\n}\n\n.imn-ms-cellValue {\n  flex: 1 1 auto;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  text-align: right;\n  color: var(--dsw-alias-label-tertiary);\n}\n\n.imn-ms-cellChevron {\n  flex: 0 0 auto;\n  width: 12px;\n  height: 12px;\n  color: var(--dsw-alias-menu-icon);\n}\n\n/* Imagen host trigger: preserve its image identity and compact label layout. */\n.imn-ms-root{display:flex;justify-content:flex-end;flex:1 0 104px;width:104px;min-width:min(104px,100%);max-width:190px;container-type:inline-size}\n.imn-ms-root[data-state=off]{min-width:32px;width:32px;flex-basis:32px;max-width:100px}\n.imn-ms-root .imn-ms-trigger{max-width:100%;padding-right:6px;flex:1 1 auto}\n.imn-ms-root .imn-ms-triggerIcon{display:block;flex:0 0 16px}\n.imn-ms-root .imn-ms-triggerLabel{display:block;flex:1 1 auto}\n.imn-ms-root .imn-ms-triggerEffort{flex:none}\n@container (max-width:110px){.imn-ms-root .imn-ms-chevron{display:none}}\n@container (max-width:60px){.imn-ms-root[data-state=off] .imn-ms-triggerLabel{display:none}}\n/* The menu is portaled into body, so anchor to its own trigger variables. */\n.imn-ms-menu{position:fixed;inset:max(12px,var(--dsh-frame-overlay-top,12px)) anchor(right) calc(anchor(top) + 8px) 12px}\n" + "\n/* Adapted from DSH 0.2.2-rc.5 ui-settings-models, ModelsSection.module.css. MIT. */\n.imn-ms-helpButton {\n  width: 16px;\n  height: 16px;\n  padding: 0;\n  border: 0.5px solid var(--dsw-alias-border-l3);\n  border-radius: 50%;\n  corner-shape: round;\n  background: transparent;\n  color: var(--dsw-alias-label-tertiary);\n  font: inherit;\n  font-size: 11px;\n  line-height: 15px;\n  text-align: center;\n  cursor: help;\n}\n\n.imn-ms-helpButton:focus-visible {\n  color: var(--dsw-alias-label-primary);\n  border-color: var(--dsw-alias-label-tertiary);\n}\n\n@media (hover: hover) {\n  .imn-ms-helpButton:hover {\n    color: var(--dsw-alias-label-primary);\n    border-color: var(--dsw-alias-label-tertiary);\n  }\n}\n\n\n.imn-ms-linkButton {\n  box-sizing: border-box;\n  display: inline-flex;\n  align-items: center;\n  height: 28px;\n  padding: 0 10px;\n  border: none;\n  border-radius: var(--dsw-radius-sm);\n  background: transparent;\n  color: var(--dsw-alias-label-tertiary);\n  font: inherit;\n  font-size: 12px;\n  line-height: 18px;\n  cursor: pointer;\n}\n\n@media (hover: hover) {\n  .imn-ms-linkButton:hover:not(:disabled) {\n    background: var(--dsw-alias-interactive-bg-hover);\n    color: var(--dsw-alias-label-secondary);\n  }\n}\n\n\n.imn-ms-modelCatalog {\n  position: relative;\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n  padding-top: 12px;\n  border-top: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.imn-ms-modelCatalogHeading {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n}\n\n.imn-ms-modelCatalogTitle {\n  font-size: 12px;\n  line-height: 18px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-secondary);\n}\n\n.imn-ms-modelCatalogMeta,\n.imn-ms-modelEmpty {\n  margin: 0;\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.imn-ms-modelList {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n}\n\n.imn-ms-modelListHead {\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: 12px;\n}\n\n.imn-ms-modelEntry {\n  container: imn-model-row / inline-size;\n  position: relative;\n  border: 0.5px solid var(--dsw-alias-border-l4);\n  border-radius: var(--dsw-radius-lg);\n  padding: 6px;\n}\n\n.imn-ms-modelRow {\n  display: grid;\n  grid-template-columns: auto minmax(0, 1.4fr) minmax(0, 1fr) auto auto;\n  align-items: center;\n  gap: 6px;\n}\n\n.imn-ms-modelName {\n  grid-column: 3;\n  grid-row: 1;\n}\n\n.imn-ms-modelNameLabel {\n  display: none;\n}\n\n@container imn-model-row (max-width: 440px) {\n  .imn-ms-modelRow {\n    grid-template-columns: auto minmax(0, 1fr) auto auto;\n  }\n\n  .imn-ms-modelRow .imn-ms-modelName {\n    display: none;\n    grid-column: 1 / -1;\n    grid-row: 2;\n    padding: 2px 4px 0;\n  }\n\n  .imn-ms-modelRow[data-expanded] .imn-ms-modelName {\n    display: flex;\n  }\n\n  .imn-ms-modelNameLabel {\n    display: block;\n  }\n}\n\n.imn-ms-modelDragHandle:not(:disabled) {\n  cursor: grab;\n}\n\n.imn-ms-modelEntry[data-dragging] {\n  opacity: 0.5;\n}\n\n.imn-ms-modelEntry[data-drop-target] {\n  z-index: 1;\n}\n\n.imn-ms-modelDragPreview {\n  background: var(--dsw-alias-bg-module-platform);\n}\n\n/* Each row owns half of the 8px gap so native drops reach the insertion line. */\n.imn-ms-modelEntry::before,\n.imn-ms-modelEntry::after {\n  content: '';\n  position: absolute;\n  z-index: 1;\n  left: 0;\n  right: 0;\n  height: 4px;\n}\n\n.imn-ms-modelEntry::before {\n  top: -4px;\n}\n\n.imn-ms-modelEntry::after {\n  bottom: -4px;\n}\n\n.imn-ms-modelEntry[data-drop-target='before']::before,\n.imn-ms-modelEntry[data-drop-target='after']::after {\n  height: 12px;\n  background:\n    linear-gradient(\n      55deg,\n      transparent calc(50% - 1px),\n      var(--dsw-alias-state-business-primary) calc(50% - 1px) calc(50% + 1px),\n      transparent calc(50% + 1px)\n    ) 0 0 / 5px 7px no-repeat,\n    linear-gradient(\n      125deg,\n      transparent calc(50% - 1px),\n      var(--dsw-alias-state-business-primary) calc(50% - 1px) calc(50% + 1px),\n      transparent calc(50% + 1px)\n    ) 0 5px / 5px 7px no-repeat,\n    linear-gradient(\n      var(--dsw-alias-state-business-primary) 0 0\n    ) 4px 5px / calc(100% - 4px) 2px no-repeat;\n}\n\n.imn-ms-modelEntry[data-drop-target='before']::before {\n  top: -10px;\n}\n\n.imn-ms-modelEntry[data-drop-target='after']::after {\n  bottom: -10px;\n}\n\n/* Square, label-free affordances: the row's own inputs carry the meaning, so\n   the actions stay glyphs and announce themselves through aria-label. */\n.imn-ms-iconButton {\n  box-sizing: border-box;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 28px;\n  height: 28px;\n  border: none;\n  border-radius: var(--dsw-radius-sm);\n  background: transparent;\n  color: var(--dsw-alias-label-tertiary);\n  cursor: pointer;\n}\n\n@media (hover: hover) {\n  .imn-ms-iconButton:hover:not(:disabled) {\n    background: var(--dsw-alias-interactive-bg-hover);\n    color: var(--dsw-alias-label-primary);\n  }\n}\n\n.imn-ms-iconButton:disabled {\n  cursor: default;\n  opacity: 0.4;\n}\n\n/* The delete glyph keeps the danger tint the rest of the section uses. */\n@media (hover: hover) {\n  .imn-ms-iconButtonDanger:hover:not(:disabled) {\n    background: var(--dsw-alias-interactive-bg-hover-danger);\n    color: var(--dsw-alias-state-error-primary);\n  }\n}\n\n.imn-ms-modelAdvanced {\n  display: grid;\n  grid-column: 1 / -1;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  gap: 8px;\n  padding: 2px 4px;\n}\n\n\n.imn-ms-modelField {\n  display: flex;\n  flex-direction: column;\n  min-width: 0;\n  gap: 4px;\n}\n\n.imn-ms-modelTypes {\n  grid-column: 1 / -1;\n  display: flex;\n  flex-wrap: wrap;\n  gap: 8px 32px;\n}\n\n.imn-ms-modelTypes fieldset {\n  min-width: 0;\n  margin: 0;\n  padding: 0;\n  border: none;\n}\n\n.imn-ms-modelTypes legend {\n  padding: 0;\n  margin-bottom: 4px;\n}\n\n.imn-ms-modelInputChoices {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 16px;\n  min-height: 32px;\n  align-items: center;\n}\n\n.imn-ms-modelFieldLabel {\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.imn-ms-modelReasoning {\n  grid-column: 1 / -1;\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  min-width: 0;\n}\n\n.imn-ms-modelReasoningLabel {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n}\n\n.imn-ms-modelReasoningHead {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n}\n\n.imn-ms-modelReasoningRow {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) auto;\n  align-items: center;\n  gap: 6px;\n}\n\n.imn-ms-modelReasoningRow .imn-ms-error {\n  grid-column: 1 / -1;\n}\n\n.imn-ms-modelEmpty {\n  padding: 12px;\n  border: 1px dashed var(--dsw-alias-border-l3);\n  border-radius: var(--dsw-radius-lg);\n  text-align: center;\n}\n\n.imn-ms-addModelButton {\n  box-sizing: border-box;\n  align-self: flex-start;\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  height: 28px;\n  padding: 0 10px;\n  border: 0.5px solid var(--dsw-alias-border-l3);\n  border-radius: var(--dsw-radius-sm);\n  background: transparent;\n  color: var(--dsw-alias-label-primary);\n  font: inherit;\n  font-size: 12px;\n  line-height: 18px;\n  cursor: pointer;\n}\n\n@media (hover: hover) {\n  .imn-ms-addModelButton:hover:not(:disabled) {\n    background: var(--dsw-alias-interactive-bg-hover);\n  }\n}\n\n.imn-ms-input {\n  box-sizing: border-box;\n  width: 100%;\n  height: 32px;\n  padding: 0 10px;\n  border: 0.5px solid var(--dsw-alias-border-l4);\n  border-radius: var(--dsw-radius-md);\n  font: inherit;\n  font-size: 14px;\n  line-height: 22px;\n  background: var(--dsw-alias-bg-layer-1);\n  color: var(--dsw-alias-label-primary);\n}\n\n/* Enum pickers hold a handful of short options; a field-width dropdown reads\n   as a text field the user is expected to fill. */\nselect.imn-ms-input {\n  max-width: 240px;\n  cursor: pointer;\n}\n\n.imn-ms-input:focus {\n  outline: none;\n  border-color: var(--dsw-alias-state-business-primary);\n}\n\n.imn-ms-input::placeholder {\n  color: var(--dsw-alias-label-dimmed);\n}\n\n.imn-ms-input:disabled {\n  opacity: 0.6;\n  cursor: default;\n}\n\n\n.imn-ms-selectInput {\n  appearance: none;\n  padding-right: 32px;\n  /* Data-URI SVGs cannot resolve CSS variables; #81858C is the caption gray\n     shared by both themes. */\n  background-image: url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5' stroke='%2381858C' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E\");\n  background-repeat: no-repeat;\n  background-position: right 12px center;\n  background-size: 12px 12px;\n}\n\n.imn-ms-error {\n  margin: 0;\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-state-error-primary);\n}\n\n\n.imn-ms-fetchDialog {\n  max-width: 520px;\n\n  /* The candidate list scrolls inside this dialog, an elevated surface, so the\n     scrollbar indirection is rebound here rather than on the scrolling child:\n     the elevation choice belongs with the surface and inherits down (see\n     ui-theme styles/scrollbar.imn-ms-css for the contract). */\n  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);\n  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);\n}\n\n.imn-ms-candidateToolbar {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  margin-bottom: 6px;\n}\n\n.imn-ms-candidateSearch {\n  min-width: 0;\n  flex: 1 1 240px;\n}\n\n.imn-ms-candidateList {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n  max-height: 320px;\n  margin: 0;\n  overflow-y: auto;\n  padding: 0;\n  list-style: none;\n}\n\n.imn-ms-candidate {\n  border-radius: var(--dsw-radius-md);\n}\n\n.imn-ms-candidateLabel {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  padding: 6px 8px;\n  cursor: pointer;\n}\n\n.imn-ms-candidateId {\n  flex: 1 1 auto;\n  min-width: 0;\n  font-family: var(--ds-font-family-code);\n  font-size: 13px;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.imn-ms-candidateEmpty {\n  margin: 24px 0;\n  color: var(--dsw-alias-label-secondary);\n  font-size: 13px;\n  line-height: 20px;\n  text-align: center;\n}\n" + "\n/* Follow the DSH ToolRow type scale; only use material for thumbnails and details. */\n.imn-tool,.imn-tool-viewer {\n  --imn-tool-muted:var(--dsw-alias-label-secondary);\n  --imn-tool-surface:var(--dsw-alias-markdown-code-block-bg,var(--dsw-alias-bg-layer-1));\n  --imn-tool-line:calc(24px + var(--dsh-content-font-delta,0px));\n  color:var(--imn-tool-muted);font-family:inherit;min-width:0;\n  font-size:var(--dsh-content-font-size-secondary,13px);\n}\n.imn-tool *,.imn-tool-viewer *{box-sizing:border-box}\n.imn-tool :focus-visible,.imn-tool-viewer :focus-visible{\n  outline:2px solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:1px;\n}\n.imn-tool-head {position:relative;display:flex;align-items:center;gap:4px;min-width:0}\n.imn-tool-live{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden;white-space:nowrap}\n.imn-tool-row {\n  display:flex;align-items:center;min-width:0;flex:1;padding:0 4px 0 0;margin:0;border:0;\n  border-radius:var(--dsw-radius-sm,6px);background:transparent;color:var(--dsw-alias-label-tertiary,var(--imn-tool-muted));\n  font:inherit;text-align:start;min-height:var(--imn-tool-line);line-height:var(--imn-tool-line);\n}\nbutton.imn-tool-row{cursor:pointer}\n.imn-tool-leading{display:flex;align-items:center;justify-content:center;margin-inline-end:6px;flex:none}\n.imn-tool-leading svg{width:calc(16px + var(--dsh-content-font-delta,0px));height:calc(16px + var(--dsh-content-font-delta,0px))}\n.imn-tool-dot{flex:none;width:2px;height:2px;margin-inline:8px;background:var(--dsw-alias-label-caption);border-radius:50%}\n.imn-tool-title{font-weight:400;max-width:58%;min-width:0}\n.imn-tool-title,.imn-tool-summary{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.imn-tool-summary{min-width:0}\n.imn-tool-arrow{display:flex;align-items:center;flex:none;margin-inline-start:4px}\n.imn-tool-head[data-error] .imn-tool-summary{color:var(--dsw-alias-state-error-primary)}\n.imn-tool-action,.imn-tool-viewerButton{\n  display:inline-flex;align-items:center;justify-content:center;gap:4px;flex:none;min-height:24px;\n  max-width:100%;padding:0 6px;border:0;border-radius:var(--dsw-radius-sm,6px);\n  color:inherit;background:transparent;font:inherit;text-decoration:none;cursor:pointer;\n}\n.imn-tool-action:disabled{opacity:.6;cursor:default}\n.imn-tool-body{margin:4px 0 6px 22px;min-width:0}\n.imn-tool-assets,.imn-tool-frames{display:flex;align-items:flex-start;gap:8px;flex-wrap:wrap;list-style:none;padding:0;margin:0}\n.imn-tool-asset{display:flex;align-items:center;gap:10px;min-width:0}\n.imn-tool-meta{font-size:12px;line-height:1.5;overflow-wrap:anywhere}\n.imn-tool-thumb{\n  display:flex;flex-direction:column;align-items:center;gap:3px;padding:0;border:0;\n  background:transparent;color:inherit;font:inherit;cursor:zoom-in;\n  border-radius:var(--dsw-radius-md,8px);\n}\n.imn-tool-thumb:disabled{cursor:default}\n.imn-tool-square{\n  position:relative;display:grid;place-items:center;width:64px;height:64px;overflow:hidden;\n  border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md,8px);background:var(--imn-tool-surface);\n}\n.imn-tool-square img{width:100%;height:100%;object-fit:cover;display:block}\n.imn-tool-motion{position:absolute;inset:0;opacity:0}\n.imn-tool-motion[data-ready]{opacity:1}\n@media(prefers-reduced-motion:reduce){.imn-tool-motion[data-ready]{opacity:0}}\n.imn-tool-number{\n  position:absolute;inset:auto auto 3px 3px;min-width:16px;line-height:16px;padding:0 3px;\n  border-radius:4px;text-align:center;font-size:10px;font-variant-numeric:tabular-nums;\n  background:rgba(0,0,0,.72);color:#fff;\n}\n.imn-tool-thumb[data-frame] .imn-tool-square{width:56px;height:56px}\n.imn-tool-frameState{font-size:10px;line-height:1.2;max-width:100%;padding:2px;overflow-wrap:anywhere}\n.imn-tool-time{font-size:11px;line-height:16px;white-space:nowrap;font-variant-numeric:tabular-nums}\n.imn-tool-frames,.imn-tool-error{\n  width:fit-content;max-width:100%;border:.5px solid var(--dsw-alias-border-l1);\n  border-radius:var(--dsw-radius-lg,10px);background:var(--imn-tool-surface);padding:8px;\n}\n.imn-tool-error{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}\n.imn-tool-viewer{\n  width:fit-content;max-width:min(960px,calc(100% - 24px));max-height:calc(100dvh - 24px);\n  margin:auto;padding:0;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-xl,14px);\n  background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);\n}\n.imn-tool-viewer::backdrop{background:rgba(0,0,0,.55)}\n.imn-tool-viewerInner{padding:8px;min-width:0}\n.imn-tool-viewerTop,.imn-tool-viewerNav{display:flex;align-items:center;gap:4px}\n.imn-tool-viewerTop h2{flex:1;min-width:0;margin:0 4px;font-size:inherit;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.imn-tool-viewerButton{width:32px;height:32px}\n.imn-tool-stage{display:grid;place-items:center;min-width:min(280px,calc(100vw - 44px));margin-top:6px;background:var(--imn-tool-surface);border-radius:var(--dsw-radius-md,8px);overflow:hidden}\n.imn-tool-stage img{display:block;width:auto;height:auto;max-width:100%;max-height:calc(100dvh - 118px);object-fit:contain}\n.imn-tool-viewer[data-gallery]{width:min(860px,calc(100% - 24px))}\n.imn-tool-viewer[data-gallery] .imn-tool-stage{height:min(580px,calc(100dvh - 118px));min-width:0;grid-template: minmax(0,1fr) / minmax(0,1fr)}\n.imn-tool-viewer[data-gallery] .imn-tool-stage img{width:100%;height:100%}\n.imn-tool-stage p{padding:12px;overflow-wrap:anywhere}\n.imn-tool-viewerNav{justify-content:center;margin-top:6px;font-variant-numeric:tabular-nums}\n@media(hover:hover){\n  button.imn-tool-row:hover,.imn-tool-action:not(:disabled):hover,.imn-tool-viewerButton:hover{background:var(--dsw-alias-interactive-bg-hover)}\n  .imn-tool-thumb:not(:disabled):hover .imn-tool-square{border-color:var(--dsw-alias-label-caption)}\n}\n";
   const post=body=>({method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
   async function request(path,init){
     const response=await fetch(base+path,{cache:'no-store',credentials:'same-origin',...init});
@@ -1136,81 +1134,376 @@ function createImagenModelSelect({ R, ui, createPortal, t: text, glyph }) {
         button(t('添加提供商','Add provider'),addConnection,false,'imn-add-provider'),
         h('div',{className:'imn-editor-actions'},h('p',{role:'status'},invalidMessage||msg),button(t('保存配置','Save settings'),save,busy||!!invalidRow||!!invalidProvider||(folderChanged&&cfg.workflows.some(w=>w.path)),'imn-primary'))));
     }
-    const activeTask=status=>['queued','running','cancelling'].includes(status);
-    const mediaUrl=(kind,session,id,attachment)=>base+kind+'?'+new URLSearchParams({session,id,attachment});
-    function SampledFrame({frame, loadImage}) {
-      const {attachment,timeMs}=frame;
-      const [loaded,setLoaded]=R.useState(null);
-      R.useEffect(()=>{
-        let live=true;
-        if(loadImage)Promise.resolve().then(()=>loadImage(attachment)).then(url=>{if(live)setLoaded({id:attachment.attachmentId,url});},()=>{});
-        return ()=>{live=false;};
-      },[attachment,loadImage]);
-      const src=loadImage&&loaded?.id===attachment.attachmentId?loaded.url:null;
-      const label=t(`${timeMs} 毫秒`,`${timeMs} ms`);
-      return h('figure',{className:'imn-media'},src&&h('a',{href:src,target:'_blank',rel:'noopener'},
-        h('img',{src,alt:t(`GIF 帧：${label}`,`GIF frame at ${label}`)})),h('figcaption',null,label));
+// The keyed Tool views use the DSH call lifecycle and per-call disclosure hook.
+function createImagenToolViews({R, t, glyph, base, request, post, query, sheet}) {
+  const h = R.createElement;
+  const array = value => Array.isArray(value) ? value : [];
+  const string = value => typeof value === 'string' && value ? value : undefined;
+  const refId = ref => string(ref) || string(ref?.attachmentId) || string(ref?.attachment_id);
+  const active = status => ['queued', 'running', 'cancelling'].includes(status);
+  const terminal = status => ['completed', 'failed', 'cancelled'].includes(status);
+  const own = (record, sessionId) => record?.session_id === undefined || record.session_id === sessionId;
+  const url = (kind, session, id, attachment) => base + kind + '?' + new URLSearchParams({session,id,attachment});
+  const frameTime = ms => `${ms} ms`;
+  const extension = {'image/jpeg':'jpg','image/webp':'webp','image/png':'png','image/avif':'avif','image/gif':'gif'};
+  const leaders = {
+    list:'M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01',
+    stop:'M8 6h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z',
+    film:'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM7 3v18M17 3v18M3 7.5h4m-4 9h4m10-9h4m-4 9h4M7 12h10',
+    jump:'M7 17 17 7H7m10 0v10', close:'m18 6-12 12M6 6l12 12', download:'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4m4-3 5 5 5-5m-5 5V3',
+  };
+  function icon(name, size) {
+    if (!leaders[name]) return glyph(name,size);
+    // Lucide list, square, film, arrow-up-right, x, download (ISC).
+    return h('svg',{width:size??16,height:size??16,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',strokeWidth:2,strokeLinecap:'round',strokeLinejoin:'round','aria-hidden':true},h('path',{d:leaders[name]}));
+  }
+
+  function result(block) {
+    const content = array(block?.content);
+    const texts = content.filter(item => item?.type === 'text' && typeof item.text === 'string');
+    let summary;
+    try { summary = JSON.parse(texts[0]?.text); } catch {}
+    const meta = block?.meta;
+    const record = {...summary,...meta};
+    const images = new Map(content.flatMap(item => item?.type === 'image' && refId(item.attachment) ? [[refId(item.attachment),item.attachment]] : []));
+    const failure = string(record.error) || (block?.isError && (string(block.error?.reason) || texts.map(item=>item.text).join('\n'))) || '';
+    return {record, summary, meta, images, failure};
+  }
+
+  function media(record, images, sessionId, id) {
+    const animations = array(record.animations);
+    const refs = array(record.images);
+    const reference = ref => images.get(refId(ref)) ?? ref;
+    function poster(ref) {
+      const key = refId(ref);
+      return key && url('image',sessionId,id,key);
     }
-    function Card({block,sessionId,loadImage}) {
-      const [fresh,set]=R.useState(null),[error,fail]=R.useState(null);
-      const content=block.content||[],texts=content.filter(x=>x.type==='text');
-      let summary;
-      try{summary=JSON.parse(texts[0]?.text);}catch{summary={};}
-      const original={...summary,...block.meta},id=original.task_id;
-      const belongsHere=[summary?.session_id,block.meta?.session_id].every(owner=>owner===undefined||owner===sessionId);
-      const route=belongsHere&&sessionId&&id?'task?'+query(sessionId,id):null;
-      R.useEffect(()=>{
-        if(!route||!activeTask(original.status))return;
-        let live=true,timer;
-        const controller=new AbortController();
-        async function poll(){
-          try{
-            const {task}=await request(route,{signal:controller.signal});
-            if(!live)return;
-            if(!task){fail({route,message:t('未找到任务','Task not found')});return;}
-            set({route,task});fail(null);
-            if(activeTask(task.status))timer=setTimeout(poll,1800);
-          }catch(e){if(live){fail({route,message:e.message});timer=setTimeout(poll,7000);}}
+    if (animations.length || record.images_are === 'first_frames') return animations.flatMap((animation,i) => {
+      const file = animation?.file;
+      const key = refId(file), name = string(file?.name);
+      if (!key || !name) return [];
+      const ref = reference(refs[i]);
+      return [{key, type:'gif', name, poster:poster(ref), src:url('animation',sessionId,id,key), ref, durationMs:animation.durationMs, frameCount:animation.frameCount}];
+    });
+    return refs.flatMap((item,i) => {
+      const key = refId(item);
+      if (!key) return [];
+      const ref = reference(item), src = poster(item);
+      const ext = extension[ref?.mediaType];
+      return [{key,type:'image',name:string(ref?.name) || `imagen-${i+1}${ext ? '.'+ext : ''}`,poster:src,src,ref}];
+    });
+  }
+
+  function frameRecords(record, images) {
+    return array(record.frames).flatMap(frame => {
+      const ref = frame?.attachment ?? images.get(frame?.attachment_id);
+      const timeMs = frame?.timeMs ?? frame?.time_ms;
+      const key = refId(ref);
+      return key && Number.isFinite(timeMs) && timeMs >= 0 ? [{key:`${key}:${timeMs}`,ref,timeMs,type:'frame'}] : [];
+    }).sort((a,b)=>a.timeMs-b.timeMs);
+  }
+
+  function useTask(route, original, sessionId, id) {
+    const [live,setLive] = R.useState(null);
+    const [issue,setIssue] = R.useState(null);
+    const [pending,setPending] = R.useState(null);
+    const cancelOp = R.useRef(null);
+    const applicable = route && active(original.status);
+    const match = task => task?.task_id === id && own(task,sessionId);
+    function adopt(task) {
+      // Ignore a poll which raced a cancellation receipt or a terminal result.
+      setLive(current => current?.route === route && (terminal(current.task.status) || (current.task.status === 'cancelling' && ['queued','running'].includes(task.status))) ? current : {route,task});
+      setIssue(current => current?.route === route && current.cancel && !terminal(task.status) ? current : null);
+    }
+    const task = applicable && live?.route === route && match(live.task) ? live.task : original;
+    const finished = terminal(task.status);
+    R.useEffect(()=>{
+      if (!applicable || finished) return;
+      let timer;
+      const controller = new AbortController();
+      async function poll() {
+        try {
+          const {task} = await request(route,{signal:controller.signal});
+          if (controller.signal.aborted) return;
+          if (!match(task)) {
+            setIssue({route,message:t('未找到此任务。','Task not found.')});
+            return;
+          }
+          adopt(task);
+          if (active(task.status)) timer = setTimeout(poll,1800);
+        } catch (error) {
+          if (controller.signal.aborted) return;
+          setIssue({route,message:error.message});
+          timer = setTimeout(poll,7000);
         }
-        void poll();
-        return ()=>{live=false;clearTimeout(timer);controller.abort();};
-      },[route,original.status]);
-      const task=activeTask(original.status)&&fresh?.route===route&&fresh.task?.task_id===id?fresh.task:original;
-      const animations=Array.isArray(task.animations)?task.animations:[];
-      const images=!animations.length&&task.images_are!=='first_frames'&&Array.isArray(task.images)?task.images:[];
-      const imageBlocks=new Map(content.filter(x=>x.type==='image').map(({attachment})=>[attachment?.attachmentId,attachment]));
-      const frames=route&&Array.isArray(task.frames)?task.frames.flatMap(frame=>{
-        const attachment=frame?.attachment??imageBlocks.get(frame?.attachment_id),timeMs=frame?.timeMs??frame?.time_ms;
-        return attachment?.attachmentId&&Number.isFinite(timeMs)?[{attachment,timeMs}]:[];
-      }):[];
-      const stills=route?images.flatMap((ref,i)=>{
-        const aid=typeof ref==='string'?ref:ref?.attachmentId||ref?.attachment_id;
-        if(!aid)return [];
-        const src=mediaUrl('image',sessionId,id,aid);
-        return [h('a',{key:aid,href:src,target:'_blank',rel:'noopener'},h('img',{src,alt:ref.name||'Imagen '+(i+1)}))];
-      }):[];
-      const gifs=route&&task.status==='completed'?animations.flatMap(animation=>{
-        const file=animation?.file;
-        if(!file?.attachmentId||!file.name)return [];
-        const src=mediaUrl('animation',sessionId,id,file.attachmentId);
-        const download=t('下载 GIF','Download GIF');
-        return [h('figure',{key:file.attachmentId,className:'imn-media'},h('img',{src,alt:file.name}),
-          h('a',{className:'imn-download',href:src,download:file.name,'aria-label':`${download}: ${file.name}`},download))];
-      }):[];
-      const problem=!belongsHere?t('任务属于另一个会话','Task belongs to another session'):error?.route===route?error.message:null;
-      return h('section',{className:'imn'},sheet(),h('strong',null,'Imagen'),
-        h('p',{role:'status'},task.error||problem||task.progress||task.status||(block.isError?texts.map(x=>x.text).join('\n'):t('生成中…','Generating…'))),
-        activeTask(task.status)&&route&&!problem&&button(t('请求取消','Request cancellation'),async()=>{
-          try{set({route,task:(await request(route,post({action:'cancel'}))).task});}catch(e){fail({route,message:e.message});}
-        }),
-        h('div',{className:'gallery'},...stills,...gifs),
-        frames.length>0&&h('div',{className:'gallery imn-samples'},...frames.map((frame,i)=>
-          h(SampledFrame,{key:`${route}:${frame.attachment.attachmentId}:${i}`,frame,loadImage}))));
+      }
+      void poll();
+      return ()=>{controller.abort();clearTimeout(timer);};
+    },[route,applicable,finished]);
+    R.useEffect(()=>()=>{
+      const op = cancelOp.current;
+      if (op?.route === route) {cancelOp.current = null;op.controller.abort();}
+    },[route]);
+    async function cancel() {
+      if (!applicable || !['queued','running'].includes(task.status) || cancelOp.current) return;
+      const op = {route,controller:new AbortController()};
+      cancelOp.current = op;
+      setPending(route);
+      try {
+        const {task} = await request(route,{...post({action:'cancel'}),signal:op.controller.signal});
+        if (op.controller.signal.aborted) return;
+        if (!match(task)) throw Error(t('未找到此任务。','Task not found.'));
+        setIssue(null);
+        adopt(task);
+      } catch (error) {
+        if (!op.controller.signal.aborted) setIssue({route,message:error.message,cancel:true});
+      } finally {
+        if (cancelOp.current === op) {cancelOp.current = null;setPending(null);}
+      }
     }
+    return {task,cancel,pending:!!route && route === pending,issue:route && issue?.route === route ? issue : null};
+  }
+
+  const anchors = new Map(), subscribers = new Map();
+  function changed(key) {for (const listener of subscribers.get(key) ?? []) listener();}
+  const anchorKey = (sessionId,id) => sessionId && id ? JSON.stringify([sessionId,id]) : null;
+  function useAnchor(key) {
+    const subscribe = R.useCallback(listener => {
+      if (!key) return ()=>{};
+      if (!subscribers.has(key)) subscribers.set(key,new Set());
+      const listeners = subscribers.get(key);
+      listeners.add(listener);
+      return ()=>{listeners.delete(listener);if (!listeners.size) subscribers.delete(key);};
+    },[key]);
+    return R.useSyncExternalStore(subscribe,()=>key ? anchors.get(key) : undefined);
+  }
+
+  function statusText(status, kind) {
+    switch (status) {
+      case 'queued': return t('排队中','Queued');
+      case 'running': return kind === 'generate' ? t('生成中','Generating') : t('进行中','Running');
+      case 'completed': return kind === 'cancel' ? t('任务已完成，未取消','Task completed without cancellation') : t('已完成','Completed');
+      case 'failed': return kind === 'generate' ? t('生成失败','Generation failed') : kind === 'frames' ? t('抽帧失败','Frame sampling failed') : t('任务失败','Task failed');
+      case 'cancelled': return t('已取消','Cancelled');
+      case 'cancelling': return t('已请求取消 · 等待确认','Cancellation requested · awaiting confirmation');
+      default: return '';
+    }
+  }
+  function countLabel(count,gif) {
+    return gif ? t(`${count} 个 GIF`,`${count} GIF${count===1?'':'s'}`) : t(`${count} 张`,`${count} image${count===1?'':'s'}`);
+  }
+
+  function Row({title,leading,summary,expanded,controls,toggle,action,rowRef,error}) {
+    const content = [h('span',{key:'icon',className:'imn-tool-leading'},icon(leading)),h('span',{key:'title',className:'imn-tool-title'},title),
+      summary && h('span',{key:'dot',className:'imn-tool-dot','aria-hidden':true}),
+      summary && h('span',{key:'summary',className:'imn-tool-summary'},summary),
+      toggle && h('span',{key:'arrow',className:'imn-tool-arrow'},icon(expanded?'down':'right',14))];
+    return h('div',{className:'imn-tool-head','data-error':error||undefined},
+      toggle ? h('button',{ref:rowRef,type:'button',className:'imn-tool-row','aria-expanded':expanded,'aria-controls':controls,onClick:toggle},...content)
+        : h('div',{ref:rowRef,className:'imn-tool-row',tabIndex:-1},...content),action,
+      h('span',{className:'imn-tool-live',role:'status'},summary ? `${title}: ${summary}` : ''));
+  }
+
+  function useThumbnailMotion(src, suspended) {
+    const [node,setNode] = R.useState(null);
+    const [playback,setPlayback] = R.useState(null);
+    const attempted = R.useRef(null);
+    R.useEffect(()=>{
+      setPlayback(null);
+      if (!src || !node || suspended || attempted.current === src || typeof IntersectionObserver !== 'function' || typeof matchMedia !== 'function') return;
+      const motion = matchMedia('(prefers-reduced-motion: reduce)');
+      let intersecting = false, disposed = false, timer;
+      function stop() {clearTimeout(timer);if (!disposed) setPlayback(value=>value?.stop === stop ? null : value);}
+      function update() {
+        if (disposed) return;
+        if (!intersecting || document.hidden || motion.matches) {
+          if (attempted.current === src) stop();
+        } else if (attempted.current !== src) {
+          // One short preview per mount: avoid nonstop motion and re-fetching on scroll.
+          attempted.current = src;
+          setPlayback({src,stop});
+          timer = setTimeout(stop,5000);
+        }
+      }
+      const observer = new IntersectionObserver(entries=>{
+        const entry = entries.at(-1);
+        intersecting = !!entry?.isIntersecting;
+        update();
+      });
+      observer.observe(node);
+      motion.addEventListener('change',update);
+      document.addEventListener('visibilitychange',update);
+      return ()=>{
+        disposed = true;
+        clearTimeout(timer);
+        observer.disconnect();
+        motion.removeEventListener('change',update);
+        document.removeEventListener('visibilitychange',update);
+      };
+    },[src,node,suspended]);
+    return {setNode,playback:!suspended && playback?.src === src ? playback : null,
+      ready:current=>setPlayback(value=>value?.stop === current.stop ? {...value,ready:true} : value)};
+  }
+
+  function Tile({src, animation, suspendMotion, fallback, label, open, index, caption, metadata, gif, loading}) {
+    const [failed,setFailed] = R.useState(null);
+    const motion = useThumbnailMotion(animation,suspendMotion);
+    const usable = src && failed !== src;
+    const frame = caption !== undefined;
+    const missing = !usable && !motion.playback?.ready && !loading ? (gif ? t('封面不可用','Cover unavailable') : t('不可用','Unavailable')) : null;
+    const state = loading ? t('加载中','Loading') : missing;
+    const hint = state ? `${label} · ${state}` : label;
+    const canOpen = open && (usable || gif || !frame);
+    const note = [metadata,!frame && missing].filter(Boolean).join(' · ');
+    const {playback} = motion;
+    return h(R.Fragment,null,h('button',{type:'button',ref:animation ? motion.setNode : undefined,className:'imn-tool-thumb','data-frame':frame||undefined,
+      'aria-label':hint,title:hint,'aria-haspopup':canOpen ? 'dialog' : undefined,disabled:!canOpen,onClick:canOpen ? open : undefined},
+      h('span',{className:'imn-tool-square'},usable ? h('img',{src,alt:'',loading:'lazy',decoding:'async',onError:()=>setFailed(src)})
+        : frame ? h('span',{className:'imn-tool-frameState'},state) : icon(fallback,20),
+        playback && h('img',{key:playback.src,className:'imn-tool-motion','data-ready':playback.ready,src:playback.src,alt:'',decoding:'async',onLoad:()=>motion.ready(playback),onError:playback.stop}),
+        index!==undefined && h('span',{className:'imn-tool-number','aria-hidden':true},index)),
+      frame && h('span',{className:'imn-tool-time'},caption)),
+      index===undefined && note && h('span',{className:'imn-tool-meta'},note));
+  }
+  function FrameTile({item,index,loadImage,open}) {
+    const [loaded,setLoaded] = R.useState(null);
+    R.useEffect(()=>{
+      if (!loadImage) return;
+      let live = true;
+      const finish = src => {if (live) setLoaded({ref:item.ref,loadImage,src:string(src)});};
+      Promise.resolve().then(()=>loadImage(item.ref)).then(finish,()=>finish());
+      return ()=>{live = false;};
+    },[item.ref,loadImage]);
+    const resolved = loaded?.ref === item.ref && loaded.loadImage === loadImage;
+    const src = resolved ? loaded.src : undefined;
+    const label = t(`查看第 ${index+1} 张抽样帧，${item.timeMs} 毫秒`,`View sample ${index+1} at ${frameTime(item.timeMs)}`);
+    return h(Tile,{src,fallback:'film',caption:frameTime(item.timeMs),label,loading:!!loadImage && !resolved,open:src ? e=>open(e,{...item,src}) : undefined});
+  }
+
+  function Viewer({items,index,move,close,returnTo}) {
+    const dialog = R.useRef(null);
+    const titleId = R.useId();
+    const item = items[index];
+    const [failed,setFailed] = R.useState(null);
+    R.useEffect(()=>{
+      const node = dialog.current;
+      if (!node) return;
+      if (!node.open) node.showModal();
+      return ()=>{if (node.open) node.close();if (returnTo?.isConnected) returnTo.focus({preventScroll:true});};
+    },[returnTo]);
+    const title = item.type === 'frame' ? t(`抽样帧 · ${item.timeMs} 毫秒`,`Sampled frame · ${frameTime(item.timeMs)}`) : item.name;
+    const download = item.type === 'gif' ? t('下载 GIF','Download GIF') : t('下载图片','Download image');
+    function handleKey(event) {
+      if (items.length < 2 || !['ArrowLeft','ArrowRight'].includes(event.key) || event.altKey || event.ctrlKey || event.metaKey) return;
+      event.stopPropagation();event.preventDefault();move(event.key === 'ArrowLeft' ? -1 : 1);
+    }
+    return h('dialog',{ref:dialog,className:'imn-tool-viewer','data-gallery':items.length>1||undefined,'aria-labelledby':titleId,onKeyDown:handleKey,
+      onCancel:e=>{e.preventDefault();close();},onClick:e=>{if (e.target === e.currentTarget) close();}},
+      h('div',{className:'imn-tool-viewerInner'},
+        h('div',{className:'imn-tool-viewerTop'},h('h2',{id:titleId,title},title),
+          item.type !== 'frame' && h('a',{className:'imn-tool-action',href:item.src,download:item.name,'aria-label':`${download}: ${item.name}`},icon('download',14),download),
+          h('button',{className:'imn-tool-viewerButton',type:'button',autoFocus:true,onClick:close,'aria-label':t('关闭预览','Close preview')},icon('close'))),
+        h('div',{className:'imn-tool-stage'},failed === item.src ? h('p',{role:'status'},t('无法打开预览。','Preview unavailable.'))
+          : h('img',{key:item.src,src:item.src,alt:title,decoding:'async',onError:()=>setFailed(item.src)})),
+        items.length > 1 && h('div',{className:'imn-tool-viewerNav'},
+          h('button',{className:'imn-tool-viewerButton',type:'button',onClick:()=>move(-1),'aria-label':t('上一张','Previous image')},icon('left')),
+          h('span',{role:'status'},`${index+1} / ${items.length}`),
+          h('button',{className:'imn-tool-viewerButton',type:'button',onClick:()=>move(1),'aria-label':t('下一张','Next image')},icon('right')))));
+  }
+
+  function dimensions(ref) {return ref?.width > 0 && ref?.height > 0 ? `${ref.width} × ${ref.height}` : null;}
+  function meta(item) {
+    return [dimensions(item.ref), Number.isFinite(item.durationMs) ? t(`${item.durationMs/1000} 秒`,`${item.durationMs/1000} s`) : null,
+      Number.isFinite(item.frameCount) ? t(`${item.frameCount} 帧`,`${item.frameCount} frames`) : null].filter(Boolean).join(' · ');
+  }
+
+  // A fallback for standalone consumers; DSH always supplies its per-turn hook.
+  function useLocalDisclosure() {
+    const [expanded,set] = R.useState(false);
+    return {expanded,toggle:()=>set(value=>!value)};
+  }
+
+  function ToolView({sessionId,callId,phase,block,useDisclosure=useLocalDisclosure,loadImage,kind}) {
+    const [folded,setFolded] = R.useState(false);
+    const [preview,setPreview] = R.useState(null);
+    const rowRef = R.useRef(null);
+    const bodyId = R.useId();
+    const {expanded:detailsOpen,toggle:toggleDetails} = useDisclosure();
+    const {record,summary,meta:resultMeta,images,failure} = result(block);
+    const foreign = !own(summary,sessionId) || !own(resultMeta,sessionId);
+    const id = string(record.task_id);
+    const route = !foreign && sessionId && id ? 'task?' + query(sessionId,id) : null;
+    const generation = kind === 'generate';
+    const operation = block?.args?.text('action');
+    const action = generation ? kind : operation === 'cancel' ? 'cancel' : operation === 'frames' || Array.isArray(record.frames) ? 'frames' : 'get';
+    const state = useTask(generation ? route : null,record,sessionId,id);
+    const {task} = state;
+    const status = task.status;
+    const assets = generation && route && status === 'completed' ? media(task,images,sessionId,id) : [];
+    const frames = !foreign && action === 'frames' ? frameRecords(record,images) : [];
+    const gif = array(task.animations).length > 0 || task.images_are === 'first_frames' || (task.output_type ?? record.output_type ?? block?.args?.text('type')) === 'gif';
+    const key = route ? anchorKey(sessionId,id) : null;
+    const locate = useAnchor(action === 'get' && status === 'completed' && !block?.isError ? key : null);
+    const hasAssets = assets.length > 0 && !block?.isError;
+    R.useEffect(()=>{
+      if (!key || !hasAssets) return;
+      const reveal = () => {
+        setFolded(false);
+        rowRef.current?.scrollIntoView({block:'nearest'});
+        rowRef.current?.focus({preventScroll:true});
+      };
+      anchors.set(key,reveal);changed(key);
+      return ()=>{if (anchors.get(key) === reveal) {anchors.delete(key);changed(key);}};
+    },[key,hasAssets]);
+
+    const why = foreign ? t('任务属于另一个会话。','Task belongs to another session.') : string(task.error) || failure || state.issue?.message;
+    const failed = foreign || status === 'failed' || !!block?.isError || !!state.issue;
+    const goodFrames = !failed && frames.length > 0;
+    const hasDetails = failed && !!why || goodFrames;
+    const expandAssets = hasAssets && !folded;
+    const heading = action === 'generate' ? (gif ? t('生成 GIF','Generate GIF') : t('生成图片','Generate images'))
+      : action === 'frames' ? t('抽取 GIF 帧','Sample GIF frames') : action === 'cancel' ? t('取消任务','Cancel task') : t('查询任务','Check task');
+    const leading = {generate:'image',frames:'film',cancel:'stop',get:'list'}[action];
+    const count = array(gif ? task.animations : task.images).filter(item=>gif ? refId(item?.file) : refId(item)).length;
+    let caption = foreign ? why : failed ? (state.issue ? state.issue.cancel ? t('取消请求失败','Cancellation request failed') : t('无法读取任务状态','Could not check task status')
+      : action === 'get' && block?.isError ? t('查询失败','Task check failed') : action === 'cancel' && block?.isError ? t('取消请求失败','Cancellation request failed') : statusText('failed',action))
+      : goodFrames ? t(`已抽取 ${frames.length} 帧`,`Sampled ${frames.length} frame${frames.length===1?'':'s'}`) : statusText(status,action);
+    if (!failed && status === 'completed' && count && ['generate','get'].includes(action)) caption += ` · ${countLabel(count,gif)}`;
+    if (!caption) caption = phase === 'preparing' ? t('准备中','Preparing') : phase === 'result' ? '' : generation ? t('生成中','Generating') : t('处理中','Working');
+    const cancelable = generation && route && !foreign && ['queued','running'].includes(status) && (!state.issue || state.issue.cancel);
+    const cancelLabel = state.pending ? t('正在请求取消…','Requesting cancellation…') : t('请求取消','Request cancellation');
+    const scope = JSON.stringify([sessionId,callId,id]);
+    function openAsset(event,index) {setPreview({scope,index,returnTo:event.currentTarget});}
+    function openFrame(event,frame) {setPreview({scope,frame,index:0,returnTo:event.currentTarget});}
+    const viewer = preview?.scope === scope && !foreign && (preview.frame ? detailsOpen && goodFrames && [preview.frame] : expandAssets && assets[preview.index] && assets);
+    const close = ()=>setPreview(null);
+    function toggle() {
+      close();
+      if (hasAssets) setFolded(value=>!value);
+      if (hasDetails) toggleDetails();
+    }
+    const expandable = hasAssets || hasDetails;
+    const expanded = hasAssets ? expandAssets : hasDetails && detailsOpen;
+    return h('section',{className:'imn-tool'},sheet(),
+      h(Row,{title:heading,leading,summary:caption,controls:bodyId,rowRef,expanded,error:failed,toggle:expandable?toggle:undefined,
+        action:locate ? h('button',{type:'button',className:'imn-tool-action',onClick:locate},icon('jump',14),t('定位结果','Locate result'))
+          : cancelable ? h('button',{type:'button',className:'imn-tool-action',onClick:state.cancel,disabled:state.pending},cancelLabel) : null}),
+      expandable && h('div',{id:bodyId,className:'imn-tool-body',hidden:!expanded},
+        expandAssets && h('ul',{className:'imn-tool-assets'},...assets.map((item,i)=>h('li',{key:`${item.key}:${i}`,className:'imn-tool-asset'},
+          h(Tile,{src:item.poster,animation:item.type==='gif'?item.src:undefined,suspendMotion:!!viewer,gif:item.type==='gif',metadata:meta(item),fallback:item.type==='gif'?'film':'image-off',label:item.type==='gif'?t(`打开 GIF 预览：${item.name}`,`Open GIF preview: ${item.name}`):t(`查看图片：${item.name}`,`View image: ${item.name}`),index:assets.length > 1 ? i+1 : undefined,open:e=>openAsset(e,i)})))),
+        detailsOpen && failed && why && h('p',{className:'imn-tool-error'},why),
+        detailsOpen && goodFrames && h('ul',{className:'imn-tool-frames','aria-label':t('按时间排列的 GIF 抽样帧','GIF samples in time order')},...frames.map((item,index)=>h('li',{key:item.key},h(FrameTile,{item,index,loadImage,open:openFrame}))))),
+      viewer && h(Viewer,{items:viewer,index:preview.index,returnTo:preview.returnTo,close,move:delta=>setPreview(p=>({...p,index:(p.index+delta+viewer.length)%viewer.length}))}));
+  }
+
+  return {GenerateView:props=>h(ToolView,{...props,kind:'generate'}),TaskView:props=>h(ToolView,{...props,kind:'task'})};
+}
+    const {GenerateView,TaskView} = createImagenToolViews({R,t,glyph,base,request,post,query,sheet});
     const slot=(name,props,view)=>ctx.slots.inject(name,()=>ctx.slots.register({name,...props},view));
     slot('conversation.input.right',{id:'imagen',order:120,inject:sessionId=>({sessionId})},Composer);
     slot('plugins.bundle.config',{key:pkg},Settings);
-    for(const key of ['imagen_generate','imagen_task'])slot('tool.call.toolview',{key,inject:sessionId=>({sessionId})},Card);
+    slot('tool.call.toolview',{key:'imagen_generate',inject:sessionId=>({sessionId})},GenerateView);
+    slot('tool.call.toolview',{key:'imagen_task',inject:sessionId=>({sessionId})},TaskView);
   }};
 }});
 

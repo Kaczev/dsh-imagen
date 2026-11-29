@@ -11,6 +11,7 @@
 - [Provider adapters](providers/generate.mjs) submit OpenAI-compatible requests and ComfyUI jobs.
 - [Client bundle](client/index.js) is the generated browser entry; edit [its plugin source](client/plugin.js).
 - [Composer model menu](client/model-select.js) and [settings styles](client/model-settings.css) adapt the licensed DSH rc.5 controls.
+- [Tool views](client/tool-views.js) present generated media, task status and GIF samples; [their styles](client/tool-views.css) match the conversation tool rows.
 - [Client build script](scripts/build-client.mjs) assembles the entry and synchronizes the preview.
 - [Imagen skill](skills/imagen/SKILL.md) contains the model-facing instructions.
 - [Plugin details](docs/DETAIL.md) describes configuration and use.

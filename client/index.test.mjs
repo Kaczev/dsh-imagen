@@ -3,9 +3,9 @@ import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 const read=name=>readFileSync(new URL(name,import.meta.url),'utf8');
-const source=read('plugin.js').replace(/^[ \t]*\/\/ @include (model-[\w.-]+)$/gm,(_,name)=>read(name));
+const source=read('plugin.js').replace(/^[ \t]*\/\/ @include (model-select\.js|tool-views\.js)$/gm,(_,name)=>read(name));
 const tick=()=>new Promise(r=>setImmediate(r));
-function harness(handler, language = 'en'){
+function harness(handler, language = 'en', browser = {}){
   let bucket,index,descriptor;
   const slots=new Map(),registrations=new Map(),calls=[];
   const react={
@@ -13,6 +13,7 @@ function harness(handler, language = 'en'){
     Fragment: Symbol.for('react.fragment'),
     useMemo(factory,deps){const i=index++,key=JSON.stringify(deps);if(bucket[i]?.key!==key)bucket[i]={key,value:factory()};return bucket[i].value;},
     useLayoutEffect(fn,deps){react.useEffect(fn,deps);},
+    useCallback(fn,deps){return react.useMemo(()=>fn,deps);},
     useSyncExternalStore(subscribe,getSnapshot){index++;return getSnapshot();},
     useRef(initial){return bucket[index++]??={current:initial};},
     useId(){return 'r'+index++;},
@@ -26,7 +27,7 @@ function harness(handler, language = 'en'){
       calls.push({path,body,credentials:init.credentials});
       const result=await handler(path,body,init);
       return result instanceof Response?result:{ok:true,json:()=>result};
-    },document:{body:{},addEventListener(){},removeEventListener(){}}, Node:class {},Element:class {},HTMLButtonElement:class {},HTMLInputElement:class {},queueMicrotask,URLSearchParams,AbortController,setTimeout,clearTimeout,crypto
+    },document:{body:{},addEventListener(){},removeEventListener(){}}, Node:class {},Element:class {},HTMLButtonElement:class {},HTMLInputElement:class {},queueMicrotask,URLSearchParams,AbortController,setTimeout,clearTimeout,crypto,...browser
   });
   assert.equal(descriptor.id,'@kaczev/dsh-imagen');
   const primitives={useRowDragPreview:()=>({start(){},clear(){return true;}}),Checkbox:'checkbox',Tooltip:'tooltip',IconPlusOutlineRegular:'svg',MenuSurface:'div',MenuGroup:'menu-group',Input:'input',IconCheckOutlineRegular:'svg',IconChevronRightOutlineRegular:'svg',IconChevronDownOutlineRegular:'svg',IconCloseFillRegular:'svg',Modal:'dialog',Button:'button',Switch:'switch',IconDragHandleOutlineRegular:'svg',IconTrashOutlineRegular:'svg',isMobileDevice:()=>false,rankByName:(rows,q)=>rows.filter(row=>row.name.toLowerCase().includes(q.toLowerCase()))};
@@ -242,59 +243,207 @@ test('row supports drag, keyboard order and independent image and resolution cap
   const resolutionSwitch=nodes(updated(),'switch')[0];resolutionSwitch.props.onChange(false);assert.equal(rowA().resolutionEnabled,false);
   resolutionSwitch.props.onChange(true);enter(nodes(updated(),'input').find(n=>n.props.type==='number'),'4096');assert.deepEqual([...rowA().resolutions],['4096']);
 });
-test('background card unwraps completed task and uses session-scoped image URL',async()=>{const app=harness(()=>({task:{task_id:'t1',status:'completed',images:[{attachmentId:'a1'}]}})),card=app.mount(app.slots.get('imagen_generate'),{sessionId:'s',block:{content:[],meta:{task_id:'t1',status:'running'}}});card();await tick();assert.equal(app.calls[0].path,'./api/imagen/task?session=s&id=t1');assert.equal(nodes(card(),'img')[0].props.src,'./api/imagen/image?session=s&id=t1&attachment=a1');});
-
 const gifFile={attachmentId:'file+1',name:'original.gif',bytes:12};
 const gifTask={task_id:'t/1',status:'completed',session_id:'s 1',animations:[{file:gifFile,frameCount:3,durationMs:700}],images:['first-frame'],images_are:'first_frames'};
 const summaryBlock=summary=>({type:'text',text:JSON.stringify(summary)});
+const args=values=>({text:name=>values[name]});
+const asCall=(record,values={},extra={})=>({sessionId:'s 1',callId:'c',phase:'result',block:{args:args(values),content:[summaryBlock(record)],...extra}});
+const noRequest=()=>assert.fail('Settled tool views must not poll or request assets directly');
+function component(tree,name) {
+  if (!tree || typeof tree!=='object') return undefined;
+  if (tree.type?.name===name) return tree;
+  for (const child of tree.children??[]) {const match=component(child,name);if (match) return match;}
+}
+const renderTool=(app,name,props)=>{
+  const registration=app.slots.get(name),entry=registration(props);
+  const view=app.mount(entry.type);
+  return (next=props)=>view(registration(next).props);
+};
+const child=(app,tree,name)=>{const node=component(tree,name);assert.ok(node,name);return app.mount(node.type,node.props)();};
+const summaryOf=(app,tree)=>nodes(child(app,tree,'Row'),'span').find(node=>node.props.className==='imn-tool-summary')?.children[0];
+const opener={currentTarget:{isConnected:true,focus(){}}};
 
-test('GIF cards play and download the original attachment without loading first frames',()=>{
-  const app=harness(()=>assert.fail('Completed GIF should not poll'));
+function playbackEnvironment() {
+  function events(fields={}) {
+    const handlers = new Map();
+    return {...fields,addEventListener(name,fn){handlers.set(name,fn);},removeEventListener(name,fn){if(handlers.get(name)===fn)handlers.delete(name);},emit(name){handlers.get(name)?.();}};
+  }
+  const doc=events({hidden:false}),motion=events({matches:false}),timers=new Map();
+  let observed, timerId=0;
+  class IntersectionObserver {
+    constructor(callback){this.callback=callback;}
+    observe(target){observed={owner:this,target};}
+    disconnect(){if(observed?.owner===this)observed=undefined;}
+  }
+  return {browser:{document:doc,IntersectionObserver,matchMedia:query=>{
+    assert.equal(query,'(prefers-reduced-motion: reduce)');return motion;
+  },setTimeout(fn,ms){const id=++timerId;timers.set(id,{fn,ms});return id;},clearTimeout:id=>timers.delete(id)},timers,
+    intersection(isIntersecting){assert.ok(observed,'thumbnail is observed');observed.owner.callback([{target:observed.target,isIntersecting}]);},
+    hidden(value){doc.hidden=value;doc.emit('visibilitychange');},reduced(value){motion.matches=value;motion.emit('change');}};
+}
+const posterUrl='./api/imagen/image?session=s+1&id=t%2F1&attachment=first-frame';
+const gifUrl='./api/imagen/animation?session=s+1&id=t%2F1&attachment=file%2B1';
+function mountGifTile(app) {
+  const tile=component(renderTool(app,'imagen_generate',asCall(gifTask))(),'Tile');
+  const mount=app.mount(tile.type);
+  const render=(props=tile.props)=>mount(props);
+  const thumbnail=render().children[0].props;
+  assert.equal(typeof thumbnail.ref,'function');
+  thumbnail.ref({});
+  render();
+  return {render,props:tile.props};
+}
+
+test('GIF thumbnail plays once when visible and motion is allowed, then restores its poster',()=>{
+  const env=playbackEnvironment();env.hidden(true);env.reduced(true);
+  const {render}=mountGifTile(harness(noRequest,'en',env.browser));
+  const images=()=>nodes(render(),'img');
+  assert.deepEqual(images().map(img=>img.props.src),[posterUrl]);
+  env.intersection(true);env.hidden(false);
+  assert.deepEqual(images().map(img=>img.props.src),[posterUrl]);
+  env.reduced(false);
+  assert.deepEqual(images().map(img=>img.props.src),[posterUrl,gifUrl]);
+  assert.equal(images()[1].props['data-ready'],undefined);
+  images()[1].props.onLoad();
+  assert.equal(images()[1].props['data-ready'],true);
+  assert.equal(env.timers.size,1);
+  const timer=[...env.timers.values()][0];assert.ok(timer.ms>0&&timer.ms<=5000);timer.fn();
+  assert.deepEqual(images().map(img=>img.props.src),[posterUrl]);
+  env.intersection(false);env.intersection(true);
+  assert.deepEqual(images().map(img=>img.props.src),[posterUrl]);
+});
+
+test('GIF thumbnail stops on scroll, hidden page, reduced motion, modal opening or media failure',()=>{
+  for (const stop of ['scroll','hidden','reduced','modal','error']) {
+    const env=playbackEnvironment();const {render,props}=mountGifTile(harness(noRequest,'en',env.browser));
+    env.intersection(true);assert.equal(nodes(render(),'img')[1].props.src,gifUrl);
+    if (stop==='scroll') env.intersection(false);
+    if (stop==='hidden') env.hidden(true);
+    if (stop==='reduced') env.reduced(true);
+    if (stop==='error') nodes(render(),'img')[1].props.onError();
+    const tree=render(stop==='modal'?{...props,suspendMotion:true}:props);
+    assert.deepEqual(nodes(tree,'img').map(img=>img.props.src),[posterUrl],stop);
+    assert.equal(env.timers.size,0,stop);
+    assert.match(nodes(tree,'button')[0].props['aria-label'],/Open GIF preview/);
+  }
+});
+
+test('completed GIF starts with a still cover and opens the downloadable original in the viewer',()=>{
+  const app=harness(noRequest);
   assert.equal(app.registrations.get('imagen_generate').inject('s 1').sessionId,'s 1');
-  const render=app.mount(app.slots.get('imagen_generate'));
-  const block={content:[summaryBlock({...gifTask,animations:[null,...gifTask.animations]})]};
-  const page=render({sessionId:'s 1',block});
-  const imgs=nodes(page,'img'),links=nodes(page,'a');
-  assert.equal(imgs.length,1);assert.equal(links.length,1);
-  assert.equal(imgs[0].props.src,'./api/imagen/animation?session=s+1&id=t%2F1&attachment=file%2B1');
-  assert.equal(links[0].props.href,imgs[0].props.src);
-  assert.equal(links[0].props.download,'original.gif');
-  const foreign=render({sessionId:'s 2',block});
-  assert.equal(nodes(foreign,'img').length,0);assert.equal(nodes(foreign,'a').length,0);
-  assert.match(textNodes(foreign,'p')[0],/another session/);
+  const props=asCall(gifTask);
+  const render=renderTool(app,'imagen_generate',props);
+  const tree=render(),tile=child(app,tree,'Tile');
+  assert.equal(summaryOf(app,tree),'Completed · 1 GIF');
+  assert.equal(nodes(tile,'img')[0].props.src,'./api/imagen/image?session=s+1&id=t%2F1&attachment=first-frame');
+  assert.equal(nodes(tree,'a').length,0);assert.equal(component(tree,'Viewer'),undefined);
+  nodes(tile,'button')[0].props.onClick(opener);
+  const viewer=child(app,render(),'Viewer'),link=nodes(viewer,'a')[0];
+  assert.equal(nodes(viewer,'img')[0].props.src,'./api/imagen/animation?session=s+1&id=t%2F1&attachment=file%2B1');
+  assert.equal(link.props.href,nodes(viewer,'img')[0].props.src);assert.equal(link.props.download,'original.gif');
+  const foreign=render({...props,sessionId:'s 2'});
+  assert.equal(component(foreign,'Tile'),undefined);assert.equal(component(foreign,'Viewer'),undefined);
+  assert.match(summaryOf(app,foreign),/another session/);
 });
 
-test('GIF frame cards load real image blocks when presentation metadata is absent',async()=>{
-  const app=harness(()=>assert.fail('Frame cards should use loadImage'));
-  const attachment={attachmentId:'frame',mediaType:'image/png'},loads=[];
-  const render=app.mount(app.slots.get('imagen_task'));
-  const frameRecord={attachment_id:'frame',frame_index:4,time_ms:300};
-  const block={content:[summaryBlock({...gifTask,frames:[frameRecord,{...frameRecord,attachment_id:'missing'}]}),{type:'image',attachment}]};
-  const tree=render({sessionId:'s 1',block,loadImage:async(ref)=>{loads.push(ref);return 'blob:frame';}});
-  const list=nodes(tree,'div').find(node=>node.props.className==='gallery imn-samples');
-  assert.equal(list.children.length,1);
-  const frame=list.children[0],view=app.mount(frame.type,frame.props);
-  assert.equal(nodes(view(),'img').length,0);
-  await tick();assert.deepEqual(loads,[attachment]);
-  const result=view();
-  assert.equal(nodes(result,'img')[0].props.src,'blob:frame');
-  assert.deepEqual(textNodes(result,'figcaption'),['300 ms']);
-  assert.equal(nodes(view({...frame.props,frame:{...frame.props.frame,attachment:{attachmentId:'other'}}}),'img').length,0);
+test('historical GIF without a cover still opens and downloads the animation',()=>{
+  const app=harness(noRequest),render=renderTool(app,'imagen_generate',asCall({...gifTask,images:[]}));
+  const tile=child(app,render(),'Tile');
+  assert.equal(nodes(tile,'img').length,0);
+  const open=nodes(tile,'button')[0];assert.match(open.props['aria-label'],/Cover unavailable/);
+  open.props.onClick(opener);assert.equal(nodes(child(app,render(),'Viewer'),'a')[0].props.download,'original.gif');
+});
+
+test('four stills are numbered and the viewer downloads only the selected image',()=>{
+  const app=harness(noRequest),images=Array.from({length:4},(_,i)=>({attachmentId:`s${i}`,name:`View ${i+1}.png`,width:400,height:600}));
+  const render=renderTool(app,'imagen_generate',asCall({task_id:'still',status:'completed',images}));
+  const assetList=nodes(render(),'li');assert.deepEqual(assetList.map(li=>component(li,'Tile').props.index),[1,2,3,4]);
+  nodes(child(app,assetList[0],'Tile'),'button')[0].props.onClick(opener);
+  const view=()=>child(app,render(),'Viewer');
+  assert.equal(nodes(view(),'a')[0].props.download,'View 1.png');
+  const event=key=>({key,preventDefault(){},stopPropagation(){}});
+  view().props.onKeyDown(event('ArrowLeft'));
+  assert.deepEqual(textNodes(view(),'span'),['4 / 4']);assert.equal(nodes(view(),'a')[0].props.download,'View 4.png');
+  view().props.onCancel({preventDefault(){}});assert.equal(component(render(),'Viewer'),undefined);
+});
+
+test('query locates an existing result without rendering media and cancel is only a receipt',()=>{
+  const app=harness(noRequest),task={...gifTask};
+  const queryView=renderTool(app,'imagen_task',asCall(task,{action:'get'}));
+  assert.equal(component(queryView(),'Tile'),undefined);
+  assert.equal(findButton(child(app,queryView(),'Row'),'Locate result'),undefined);
+  const make=renderTool(app,'imagen_generate',asCall(task));
+  const row=component(make(),'Row'),events=[];
+  row.props.rowRef.current={scrollIntoView:()=>events.push('scroll'),focus:()=>events.push('focus')};
+  row.props.toggle();assert.equal(component(make(),'Tile'),undefined);
+  findButton(child(app,queryView(),'Row'),'Locate result').props.onClick();
+  assert.deepEqual(events,['scroll','focus']);assert.ok(component(make(),'Tile'));
+  const cancelView=status=>renderTool(app,'imagen_task',asCall({...task,status},{action:'cancel'}))();
+  assert.match(summaryOf(app,cancelView('cancelling')),/awaiting confirmation/);
+  assert.equal(summaryOf(app,cancelView('completed')),'Task completed without cancellation');
+  assert.equal(summaryOf(app,cancelView('cancelled')),'Cancelled');
+  assert.equal(component(cancelView('completed'),'Tile'),undefined);assert.equal(app.calls.length,0);
+});
+
+test('GIF samples are sorted, lazy and use durable image references without GIF playback',async()=>{
+  const app=harness(noRequest),loads=[];
+  const ref={attachmentId:'f2',mediaType:'image/png'},first={...ref,attachmentId:'f1'};
+  const frames=[{attachment_id:'f2',time_ms:300},{attachment_id:'f1',time_ms:0},{attachment_id:'missing',time_ms:200}];
+  const props=asCall({...gifTask,frames},{},{content:[summaryBlock({...gifTask,frames}),{type:'image',attachment:ref},{type:'image',attachment:first}]});
+  const render=renderTool(app,'imagen_task',{...props,loadImage:async attachment=>{loads.push(attachment);return 'blob:'+attachment.attachmentId;}});
+  assert.equal(summaryOf(app,render()),'Sampled 2 frames');assert.equal(component(render(),'FrameTile'),undefined);assert.equal(loads.length,0);
+  component(render(),'Row').props.toggle();
+  const lis=nodes(render(),'li');assert.deepEqual(lis.map(li=>component(li,'FrameTile').props.item.timeMs),[0,300]);
+  const frame=component(lis[1],'FrameTile'),view=app.mount(frame.type,frame.props);view();await tick();
+  assert.deepEqual(loads,[ref]);
+  const tile=child(app,view(),'Tile');assert.equal(nodes(tile,'img')[0].props.src,'blob:f2');
+  nodes(tile,'button')[0].props.onClick(opener);
+  const viewer=child(app,render(),'Viewer');assert.equal(nodes(viewer,'a').length,0);assert.equal(nodes(viewer,'img')[0].props.src,'blob:f2');
+});
+
+test('an unavailable frame is distinguishable from a loading frame',async()=>{
+  const app=harness(noRequest);
+  const render=renderTool(app,'imagen_task',{...asCall({task_id:'t',status:'completed',frames:[{attachment:{attachmentId:'f'},timeMs:0}]}),loadImage:async()=>{throw Error('missing');}});
+  component(render(),'Row').props.toggle();
+  const frame=component(render(),'FrameTile'),view=app.mount(frame.type,frame.props);
+  const thumb=()=>nodes(child(app,view(),'Tile'),'button')[0];
+  assert.match(thumb().props['aria-label'],/Loading/);
   await tick();
+  assert.match(thumb().props['aria-label'],/Unavailable/);
+  assert.equal(thumb().props.disabled,true);
 });
 
-test('background GIF polling aborts on session change and ignores late same-task results',async()=>{
+test('a failed tool keeps the summary visible and error details folded',()=>{
+  const app=harness(noRequest),props={...asCall({},{action:'frames'}),block:{args:args({action:'frames'}),isError:true,content:[{type:'text',text:'No completed GIF at that index.'}]}};
+  const render=renderTool(app,'imagen_task',props);
+  assert.equal(summaryOf(app,render()),'Frame sampling failed');assert.equal(nodes(render(),'p').length,0);
+  component(render(),'Row').props.toggle();assert.equal(textNodes(render(),'p')[0],'No completed GIF at that index.');
+});
+
+test('background polling aborts on session changes and accepts only the matching task',async()=>{
   const pending=[];
   const app=harness((path,_body,init)=>new Promise(resolve=>pending.push({path,signal:init.signal,resolve})));
-  const render=app.mount(app.slots.get('imagen_generate'));
-  const block={content:[summaryBlock({task_id:'t/1',status:'queued'})]};
-  render({sessionId:'s 1',block});assert.equal(pending[0].signal.aborted,false);
-  render({sessionId:'s 2',block});assert.equal(pending[0].signal.aborted,true);
-  pending[0].resolve({task:gifTask});await tick();
-  assert.equal(nodes(render({sessionId:'s 2',block}),'img').length,0);
-  pending[1].resolve({task:{...gifTask,session_id:undefined}});await tick();
-  const url=nodes(render({sessionId:'s 2',block}),'img')[0].props.src;
-  assert.equal(url,'./api/imagen/animation?session=s+2&id=t%2F1&attachment=file%2B1');
+  const props=asCall({task_id:'t/1',status:'queued',output_type:'gif'});
+  const render=renderTool(app,'imagen_generate',props);
+  assert.equal(summaryOf(app,render()),'Queued');assert.equal(pending[0].signal.aborted,false);
+  const next={...props,sessionId:'s 2'};
+  render(next);assert.equal(pending[0].signal.aborted,true);
+  pending[0].resolve({task:gifTask});await tick();assert.equal(component(render(next),'Tile'),undefined);
+  pending[1].resolve({task:{...gifTask,session_id:'s 2'}});await tick();
+  assert.equal(nodes(child(app,render(next),'Tile'),'img')[0].props.src,'./api/imagen/image?session=s+2&id=t%2F1&attachment=first-frame');
+  assert.equal(pending[1].signal.aborted,true);
+});
+
+test('live generation offers one cancel request and preserves its receipt during polling',async()=>{
+  const pending=[];
+  const app=harness((_path,body)=>new Promise(resolve=>pending.push({body,resolve})));
+  const render=renderTool(app,'imagen_generate',asCall({task_id:'t/1',status:'running'}));
+  const cancel=findButton(child(app,render(),'Row'),'Request cancellation');
+  const done=cancel.props.onClick();await cancel.props.onClick();
+  assert.equal(pending.length,2);assert.deepEqual(pending[1].body,{action:'cancel'});
+  pending[1].resolve({task:{...gifTask,status:'cancelling'}});await done;
+  pending[0].resolve({task:{...gifTask,status:'cancelled'}});await tick();
+  assert.equal(summaryOf(app,render()),'Cancelled');
 });
 
 test('provider edit toggles one editor at a time and drafts may be revealed without loading a saved key',async()=>{

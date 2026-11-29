@@ -46,8 +46,9 @@ export function installApi(ctx, config, onSave, taskStore = createTaskStore()) {
   });
   route(`${ROOT}/image`, ['GET'], async request => {
     const params = new URL(request.url).searchParams;
-    const task = taskStore.get(params.get('session'), params.get('id'));
-    const ref = task?.images?.find(image => image.attachmentId === params.get('attachment'));
+    const session = params.get('session'), id = params.get('id'), attachment = params.get('attachment');
+    const task = session && id && attachment ? await findTask(ctx, taskStore, session, id, request.signal) : undefined;
+    const ref = task?.images?.find(image => image.attachmentId === attachment);
     if (!ref) return failure(Error('Image not found.'), 404);
     const { data } = await ctx.attachments.readImage(ref, request.signal);
     return new Response(data, { headers: { ...NO_STORE, 'content-type': ref.mediaType } });
