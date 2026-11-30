@@ -1,5 +1,5 @@
 import { createTaskStore, findTask, projectTask } from './tasks.mjs';
-import { createConfiguration } from './config.mjs';
+import { createConfiguration, WorkflowRevisionConflict } from './config.mjs';
 
 import { discoverWorkflows } from './workflows.mjs';
 
@@ -14,14 +14,24 @@ const readJson = async request => {
 
 export function installApi(ctx, config, onSave, taskStore = createTaskStore()) {
   let toolApi;
+  const selectionStreams = new Set();
+  const encoder = new TextEncoder();
+  const selectionChanged = encoder.encode('data: selection\n\n');
+  const heartbeat = encoder.encode(': keep-alive\n\n');
   const state = createConfiguration(ctx, config, async next => {
     await onSave?.(next);
     toolApi?.refreshSelections();
+  }, sessionId => {
+    for (const stream of selectionStreams) if (stream.sessionId === sessionId) stream.invalidate();
   });
   const routes = [];
   const route = (path, methods, fn) => routes.push(ctx.connection.fetch.register({ path, methods, requestBody: 'buffered', fetch: async request => {
     if (!methods.includes(request.method)) return failure(Error('Method not allowed.'), 405);
-    try { return await fn(request); } catch (error) { ctx.logger.warn('dsh-imagen request failed', error); return failure(error); }
+    try { return await fn(request); } catch (error) {
+      if (error instanceof WorkflowRevisionConflict) return failure(error, 409);
+      ctx.logger.warn('dsh-imagen request failed', error);
+      return failure(error);
+    }
   } }));
   route(`${ROOT}/config`, ['GET', 'POST'], async request => request.method === 'GET'
     ? json(await state.publicConfig())
@@ -43,6 +53,44 @@ export function installApi(ctx, config, onSave, taskStore = createTaskStore()) {
     const selected = await state.setSelection(sessionId, body.id, body.resolution);
     toolApi?.refreshSelections(sessionId);
     return json(selected);
+  });
+  route(`${ROOT}/selection-events`, ['GET'], request => {
+    const sessionId = new URL(request.url).searchParams.get('session');
+    if (!sessionId) return failure(Error('A session id is required.'));
+    let close, pending = false;
+    const body = new ReadableStream({
+      start(controller) {
+        const invalidate = () => {
+          if (controller.desiredSize > 0) controller.enqueue(selectionChanged);
+          else pending = true;
+        };
+        const stream = {sessionId, invalidate, close:() => close(true)};
+        const abort = () => close(true);
+        let timer;
+        close = end => {
+          if (!selectionStreams.delete(stream)) return;
+          clearInterval(timer);
+          request.signal.removeEventListener('abort', abort);
+          if (end) controller.close();
+        };
+        selectionStreams.add(stream);
+        if (request.signal.aborted) return abort();
+        request.signal.addEventListener('abort', abort, {once:true});
+        controller.enqueue(heartbeat);
+        timer = setInterval(() => {
+          if (controller.desiredSize > 0) controller.enqueue(heartbeat);
+        }, 15_000);
+        timer.unref();
+      },
+      pull(controller) {
+        if (pending) {
+          pending = false;
+          controller.enqueue(selectionChanged);
+        }
+      },
+      cancel() { close(false); },
+    });
+    return new Response(body, {headers:{...NO_STORE, 'content-type':'text/event-stream; charset=utf-8'}});
   });
   route(`${ROOT}/image`, ['GET'], async request => {
     const params = new URL(request.url).searchParams;
@@ -81,6 +129,9 @@ export function installApi(ctx, config, onSave, taskStore = createTaskStore()) {
   return {
     state, taskStore,
     attachTools(value) { toolApi = value; },
-    dispose() { for (const dispose of routes.splice(0)) dispose(); },
+    dispose() {
+      for (const dispose of routes.splice(0)) dispose();
+      for (const stream of selectionStreams) stream.close();
+    },
   };
 }

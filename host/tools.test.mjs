@@ -2,18 +2,27 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {registerHooks} from 'node:module';
 import {readFileSync} from 'node:fs';
+import {mkdtemp, readdir, rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+import {prepareWorkflow} from '../providers/generate.mjs';
 
 // Use the actual SDK when installed. Isolate host callbacks in a source-only checkout.
 const standins = {
   '@deepseek-ai/dsh-tools':'export const defineTool=x=>x;',
   '@deepseek-ai/dsh-llm':'export const createUserMessage=x=>x;',
   '@deepseek-ai/dsh-skill':'export const renderSkillContent=x=>x.content;',
+  '@deepseek-ai/schemastery':'const schema=new Proxy({}, {get:()=>()=>schema}); export default schema;',
+  '@deepseek-ai/dsh-credentials':'export const credentialKey=(scope,id)=>`${scope}/${id}`;',
 };
 registerHooks({resolve(spec,ctx,next){try{return next(spec,ctx);}catch(e){if(!(spec in standins))throw e;return {url:`data:text/javascript,${encodeURIComponent(standins[spec])}`,shortCircuit:true};}}});
 const {installTools}=await import('./tools.mjs');
+const {createWorkflowActions}=await import('./workflow-actions.mjs');
+const {createConfiguration, CUSTOM_WORKFLOW}=await import('./config.mjs');
+const workflowSkill={name:'imagen-workflow',content:'workflow instructions',resourceBase:{kind:'directory',path:'/skills/imagen-workflow'}};
 const ref={attachmentId:'test',mediaType:'image/png',bytes:8,width:1,height:1};
 const skill={name:'imagen',content:'instructions',resourceBase:{kind:'directory',path:'/skills/imagen'}};
-function fixture({background=false,vision=true,waitMs=1000,workflowHasActiveTrigger,definition=skill,attachments}={}) {
+function fixture({background=false,vision=true,waitMs=1000,workflowHasActiveTrigger,workflowActions,nodeLookup,definition=skill,attachments}={}) {
   const definitions=new Map(),registeredSkills=new Map(),events=new Map(),calls=[],notices=[];
   let complete,fail;
   const s={id:'api',name:'image',supportsImages:true,resolutions:[1024],ratios:['1:1'],resolution:1024,background};
@@ -32,14 +41,264 @@ function fixture({background=false,vision=true,waitMs=1000,workflowHasActiveTrig
   const agent={id:'session',status:'idle',session:{id:'session',deriveMessages:()=>[{role:'user',source:{kind:'user'},content:[{type:'image',attachment:ref}]}]},model:{current:()=>({provider:'test',model:'chat'})},followup:m=>notices.push(m),inject:m=>notices.push(m),ctx:agentContext(definitions,registeredSkills)};
   const agents = new Map([[agent.id, agent]]);
   const selections = new Map([[agent.id, s]]);
-  const ctx={attachments,on(e,f){events.set(e,f);return ()=>events.delete(e);},agents:{get:id=>agents.get(id),list:()=>[...agents.values()]},get:()=>({resolveModelInfo:async()=>({inputModalities:vision?['image']:['text']})})};
-  const api=installTools(ctx,{skills:{imagen:definition},workflowHasActiveTrigger,getSelection:id=>selections.get(id)?.id==='off'?undefined:selections.get(id),waitMs,generate:(selection,args,opts)=>new Promise((res,rej)=>{calls.push({selection,args,opts});complete=res;fail=rej;opts.signal.addEventListener('abort',()=>rej(Error('cancelled')));})});
+  let reminder;
+  const ctx={attachments,systemPrompt:{context(value){reminder=value;return ()=>{reminder=undefined;};}},on(e,f){events.set(e,f);return ()=>events.delete(e);},agents:{get:id=>agents.get(id),list:()=>[...agents.values()]},get:()=>({resolveModelInfo:async()=>({inputModalities:vision?['image']:['text']})})};
+  const api=installTools(ctx,{skills:{imagen:definition,workflow:workflowSkill},workflowActions,nodeLookup,workflowHasActiveTrigger,getSelection:id=>selections.get(id)?.id==='off'?undefined:selections.get(id),waitMs,generate:(selection,args,opts)=>new Promise((res,rej)=>{calls.push({selection,args,opts});complete=res;fail=rej;opts.signal.addEventListener('abort',()=>rej(Error('cancelled')));})});
   function claim(){events.get('agent/inbox/claimed')({agent,message:{source:{kind:'user'}}});}
-  function load(value={...registeredSkills.get('imagen')?.d,provider:'runtime'}){events.get('tools/result')({name:'skill',arguments:{name:'imagen'},agent},{isError:false,value});}
+  function load(value, name='imagen'){events.get('tools/result')({name:'skill',arguments:{name},agent},{isError:false,value:value??{...registeredSkills.get(name)?.d,provider:'runtime'}});}
   function run(args={}){const c=new AbortController();return {c,p:definitions.get('imagen_generate').d.execute({prompt:'test',...args}, {agent,signal:c.signal})};}
-  return {api,s,agent,agents,selections,agentContext,registeredSkills,events,calls,notices,claim,load,definitions,run,finish:(result=[ref,ref])=>complete(result),fail:()=>fail(Error('provider failed'))};
+  return {api,s,agent,agents,selections,agentContext,registeredSkills,events,calls,notices,claim,load,definitions,run,reminder:()=>reminder?.text({agent}),finish:(result=[ref,ref])=>complete(result),fail:()=>fail(Error('provider failed'))};
 }
 const flush=()=>new Promise(res=>setImmediate(res));
+
+for (const action of ['load', 'draft']) test(`${action} switches a running session from saved A and updates generation in the same turn`, async () => {
+  const graph = label => ({1:{class_type:'Draw', inputs:{prompt:label}}});
+  const a = {id:'a', name:'Saved A', graph:graph('a'), bindings:{prompt:'1.prompt'}, url:'http://a.test:8188'};
+  const b = {id:'b', name:'Saved B', graph:graph('b'), bindings:{prompt:'1.prompt'}, url:'http://b.test:8188'};
+  const state = createConfiguration({}, {connections:[], workflows:[a,b], workflowFolder:'', lastSelection:{id:'comfy:a'}});
+  const actions = createWorkflowActions(state, {}, async () => ({bindings:a.bindings}));
+  const lookupUrls = [];
+  const f = fixture({workflowActions:actions, nodeLookup:async url => { lookupUrls.push(url); return {}; }});
+  f.selections.get = state.getSelection;
+  f.claim(); f.load(); f.load(undefined,'imagen-workflow');
+  f.agent.status = 'running';
+  const exec = {agent:f.agent,signal:new AbortController().signal};
+  const execute = (name,args) => f.definitions.get(name).d.execute(args,exec);
+  const args = action === 'load' ? {action,workflow_id:b.id} : {action,name:'New graph',graph:graph('draft')};
+  const output = await execute('imagen_workflow',args);
+  const expectedId = action === 'load' ? 'comfy:b' : CUSTOM_WORKFLOW;
+  assert.equal(state.selection('session').id,expectedId);
+  assert.equal(state.selection('other').id,'comfy:a');
+  assert.equal(output.active.kind,action === 'load' ? 'saved' : 'draft');
+  assert.equal(output.active.name,action === 'load' ? b.name : args.name);
+  if (action === 'draft') await execute('imagen_workflow',args);
+  await execute('imagen_nodes',{query:'Draw'});
+  assert.deepEqual(lookupUrls,[action === 'load' ? b.url : a.url]);
+  const result = f.run();
+  await flush();
+  assert.equal(f.calls.at(-1).selection.id,expectedId);
+  assert.deepEqual(f.calls.at(-1).selection.graph,action === 'load' ? b.graph : args.graph);
+  f.finish([ref]);
+  assert.equal((await result.p).status,'completed');
+  f.api.dispose();
+});
+
+test('save refreshes a running session so generation reads the new saved workflow', {timeout:3000}, async t => {
+  const folder = await mkdtemp(path.join(tmpdir(), 'imagen-tool-save-'));
+  t.after(() => rm(folder, {recursive:true, force:true}));
+  const graph = {1:{class_type:'Draw', inputs:{prompt:'draft'}}};
+  const source = {id:'a', name:'Original', graph, bindings:{prompt:'1.prompt'}, url:'http://a.test:8188'};
+  let stored = {connections:[], workflows:[source], workflowFolder:folder, lastSelection:{id:'comfy:a'}};
+  const ctx = {fiber:{entry:'imagen'},get:() => ({edit:async (_, apply) => { stored = apply(stored); }})};
+  const state = createConfiguration(ctx, stored);
+  const actions = createWorkflowActions(state, undefined, async () => ({bindings:source.bindings}));
+  const f = fixture({workflowActions:actions});
+  t.after(() => f.api.dispose());
+  f.selections.get = state.getSelection;
+  f.claim(); f.load(); f.load(undefined,'imagen-workflow');
+  f.agent.status = 'running';
+  const exec = {agent:f.agent,signal:new AbortController().signal};
+  const execute = args => f.definitions.get('imagen_workflow').d.execute(args,exec);
+  await execute({action:'draft',name:'Working graph',graph});
+  const [resultOfSave] = await Promise.all([
+    execute({action:'save',name:'Final graph'}),
+    assert.rejects(execute({action:'save',name:'Stale copy'}), /selection changed/),
+  ]);
+  const {saved, active, draft} = resultOfSave;
+  assert.equal(stored.workflows.length,2);
+  assert.deepEqual(await readdir(folder),['Final graph.json']);
+  assert.deepEqual(active, {kind:'saved',name:'Final graph',workflow_id:saved.id});
+  assert.equal(draft,null);
+  assert.equal(saved.path,'Final graph.json');
+  assert.equal(f.reminder(),'The active ComfyUI workflow is Final graph.');
+  assert.deepEqual((await execute({action:'inspect'})).graph,graph);
+
+  const result = f.run();
+  await flush();
+  const call = f.calls.at(-1);
+  assert.equal(call.selection.id,`comfy:${saved.id}`);
+  assert.equal(call.selection.path,saved.path);
+  assert.equal(call.selection.url,source.url);
+  assert.equal(call.selection.draft,undefined);
+  assert.deepEqual((await prepareWorkflow(call.selection,call.args,call.opts.signal)).graph,{
+    1:{class_type:'Draw', inputs:{prompt:'test'}},
+  });
+  f.finish([ref]);
+  assert.equal((await result.p).status,'completed');
+});
+
+test('a stale or aborted workflow activation leaves the current selection and draft intact', async t => {
+  for (const reason of ['manual switch and return', 'abort while queued']) await t.test(reason, async () => {
+    const graph = {1:{class_type:'Draw',inputs:{prompt:'test'}}};
+    const rows = ['a','b'].map(id => ({id,name:id,graph,bindings:{prompt:'1.prompt'}}));
+    let resumeEdit, resumeAnalysis;
+    const editing = new Promise(resolve => { resumeEdit = resolve; });
+    const analyzing = new Promise(resolve => { resumeAnalysis = resolve; });
+    const activated = [];
+    const config = {connections:[],workflows:rows,workflowFolder:'',lastSelection:{id:'comfy:a'}};
+    const ctx = {fiber:{entry:'imagen'},get:() => ({edit:async () => editing})};
+    const state = createConfiguration(ctx, config, undefined, sid => activated.push(sid));
+    const actions = createWorkflowActions(state, {}, async () => analyzing);
+    const f = fixture({workflowActions:actions});
+    t.after(() => f.api.dispose());
+    f.selections.get = state.getSelection;
+    f.claim(); f.load(undefined,'imagen-workflow');
+    f.agent.status = 'running';
+    const c = new AbortController();
+    const execute = args => f.definitions.get('imagen_workflow').d.execute(args,{agent:f.agent,signal:c.signal});
+    const attempt = execute({action:'draft',name:'Stale',graph});
+    const rejected = assert.rejects(attempt, reason === 'manual switch and return' ? /selection changed/ : /stop test/);
+    const edits = reason === 'manual switch and return'
+      ? [state.setSelection('session','comfy:b',1024), state.setSelection('session','comfy:a',1024)]
+      : [state.setSelection('elsewhere','comfy:b',1024)];
+    resumeAnalysis({bindings:{prompt:'1.prompt'}});
+    await flush();
+    assert.equal(state.selection('session').id,'comfy:a');
+    if (reason === 'abort while queued') c.abort(Error('stop test'));
+    resumeEdit();
+    await Promise.all(edits);
+    await rejected;
+    assert.equal(state.selection('session').id,'comfy:a');
+    assert.deepEqual(activated,[]);
+    f.claim();
+    const next = await f.definitions.get('imagen_workflow').d.execute({action:'list'},{agent:f.agent,signal:new AbortController().signal});
+    assert.equal(next.draft,null);
+  });
+});
+
+test('custom mode starts empty and the two skills unlock independently', async () => {
+  const state = createConfiguration({fiber:{entry:'imagen'},get:()=>({edit:async()=>{}})}, {connections:[], workflows:[], workflowFolder:'C:/ComfyUI'});
+  const f=fixture({workflowActions:createWorkflowActions(state)});
+  f.claim(); f.load();
+  const prior=f.run(); await flush(); f.finish();
+  const task=await prior.p;
+  await state.setSelection('session', CUSTOM_WORKFLOW);
+  f.selections.get = state.getSelection;
+  f.claim();
+  assert.deepEqual([...f.registeredSkills.keys()].sort(),['imagen','imagen-workflow']);
+  assert.equal(f.definitions.has('imagen_workflow'),false);
+  const execute=(name,args)=>f.definitions.get(name).d.execute(args,{agent:f.agent,signal:new AbortController().signal});
+  const empty=f.definitions.get('imagen_generate').d.parameters;
+  assert.deepEqual(Object.keys(empty.properties??empty),[]);
+  assert.equal(f.reminder(),'No ComfyUI workflow is currently selected.');
+  await assert.rejects(execute('imagen_generate',{}),/No ComfyUI workflow is selected/);
+  assert.equal(f.api.listTasks(f.agent.id).length,1);
+  assert.equal((await execute('imagen_task',{task_id:task.task_id})).status,'completed');
+  const graph={1:{class_type:'Draw',inputs:{width:512,height:512}},2:{class_type:'SaveImage',inputs:{images:['1',0]}}};
+  f.load(undefined,'imagen-workflow');
+  assert.deepEqual((await execute('imagen_workflow',{action:'inspect'})).active,null);
+  const workflow=f.definitions.get('imagen_workflow').d;
+  assert.deepEqual(Object.keys(workflow.parameters.properties??workflow.parameters), ['action','workflow_id','name','graph','resolutions']);
+  await execute('imagen_workflow',{action:'draft',name:'Draw',graph,resolutions:[768,1024]});
+  assert.match(f.reminder(),/unsaved draft/);
+  const generate=f.definitions.get('imagen_generate').d;
+  const params=generate.parameters.properties??generate.parameters;
+  assert.equal(params.prompt,undefined);
+  assert.equal(params.resolution.default,768);
+  const result=execute('imagen_generate',{count:1}); await flush();
+  assert.deepEqual(f.calls.at(-1).selection.graph,graph);
+  f.finish([ref]); assert.equal((await result).status,'completed');
+  await execute('imagen_workflow',{action:'draft',name:'Fixed size',graph});
+  const fixedTool = f.definitions.get('imagen_generate').d;
+  const fixed = fixedTool.parameters.properties ?? fixedTool.parameters;
+  assert.equal(fixed.resolution,undefined);
+  assert.equal(fixed.aspect_ratio,undefined);
+  await assert.rejects(execute('imagen_generate',{count:1,resolution:2048}),/Unsupported or empty image request/);
+  const fixedResult=execute('imagen_generate',{count:1}); await flush();
+  assert.equal(f.calls.at(-1).selection.resolution,1024);
+  assert.deepEqual(f.calls.at(-1).selection.bindings,{width:'1.width',height:'1.height'});
+  f.finish([ref]); assert.equal((await fixedResult).status,'completed');
+  await state.setSelection('session', 'off');
+  await state.setSelection('session', CUSTOM_WORKFLOW);
+  await assert.rejects(execute('imagen_generate',{}),/selection changed/);
+  await assert.rejects(execute('imagen_workflow',{action:'inspect'}),/selection changed/);
+  f.claim();
+  assert.equal(f.reminder(),'No ComfyUI workflow is currently selected.');
+  await assert.rejects(execute('imagen_generate',{}),/No ComfyUI workflow is selected/);
+  f.api.dispose();
+});
+
+test('loading the workflow skill first does not grant generation or task tools', async () => {
+  const state = createConfiguration({}, {connections:[], workflows:[{id:'example',name:'Example'}], workflowFolder:''});
+  const f=fixture({workflowActions:createWorkflowActions(state)});
+  f.selections.get = state.getSelection;
+  f.claim(); f.load(undefined,'imagen-workflow');
+  assert.deepEqual([...f.definitions.keys()],['imagen_workflow','imagen_nodes']);
+  assert.equal(f.reminder(),'The active ComfyUI workflow is Example.');
+  const {d:workflow}=f.definitions.get('imagen_workflow');
+  const execute=args=>workflow.execute(args,{agent:f.agent,signal:new AbortController().signal});
+  const graph={1:{class_type:'Draw',inputs:{}}};
+  const result=await execute({action:'draft',name:'Independent draft',graph});
+  assert.equal(result.active.kind,'draft');
+  assert.equal(state.selection('session').id,CUSTOM_WORKFLOW);
+  assert.equal(result.draft.name,'Independent draft');
+  await assert.rejects(execute({action:'run'}),/Unsupported arguments/);
+  assert.deepEqual([...f.definitions.keys()],['imagen_workflow','imagen_nodes']);
+  f.load();
+  assert.deepEqual([...f.definitions.keys()].sort(),['imagen_generate','imagen_nodes','imagen_task','imagen_workflow']);
+  f.api.dispose();
+});
+test('node lookup unlocks in blank Custom, uses its server, and follows the workflow skill lifecycle', async () => {
+  const calls = [];
+  const result = {node:{class_type:'SaveImage', outputs:[{index:0, type:'IMAGE'}]}};
+  const f = fixture({workflowActions:createWorkflowActions({}), nodeLookup:async (...args) => {
+    calls.push(args);
+    return result;
+  }});
+  Object.assign(f.s,{id:CUSTOM_WORKFLOW,kind:'comfy',custom:true,customEpoch:1,url:'http://example.test:8188'});
+  f.claim();
+  assert.equal(f.definitions.has('imagen_nodes'),false);
+  f.load();
+  assert.equal(f.definitions.has('imagen_nodes'),false);
+  f.load(undefined,'imagen-workflow');
+  const {d:lookup,o} = f.definitions.get('imagen_nodes');
+  const args = {query:'SaveImage'};
+  const exec = {agent:f.agent,signal:new AbortController().signal};
+  assert.deepEqual(Object.keys(lookup.parameters.properties ?? lookup.parameters),['query']);
+  assert.equal(o.when({agent:{}}),false);
+  assert.deepEqual(await lookup.execute(args,exec),result);
+  assert.deepEqual(calls,[[f.s.url,args.query,exec.signal]]);
+  assert.deepEqual(JSON.parse(lookup.output.render(args,result)[0].text),result);
+  f.s.url = 'http://example.test:8190';
+  await assert.rejects(lookup.execute(args,exec),/selection changed/);
+  assert.equal(calls.length,1);
+  f.s.id = 'off';
+  f.claim();
+  assert.equal(f.definitions.has('imagen_nodes'),false);
+  assert.equal(f.definitions.has('imagen_workflow'),false);
+  f.s.id = CUSTOM_WORKFLOW;
+  f.claim();
+  f.load(undefined,'imagen-workflow');
+  await assert.rejects(lookup.execute(args,exec),/disabled/);
+  await f.definitions.get('imagen_nodes').d.execute(args,exec);
+  assert.equal(calls.at(-1)[0],f.s.url);
+  f.api.dispose();
+  assert.equal(f.definitions.has('imagen_nodes'),false);
+});
+
+test('workflow tool renders list and inspect results as lossless JSON text', async () => {
+  const graph = {1:{class_type:'Draw',inputs:{caption:'测试'}}};
+  const row = {id:'example', name:'Example', url:'http://localhost:8188', graph, bindings:{prompt:'1.caption'}};
+  const f = fixture({workflowActions:createWorkflowActions({workflowLibrary:() => ({folder:'', workflows:[row]})})});
+  Object.assign(f.s,{id:'comfy:example',kind:'comfy',name:'Example'});
+  f.claim(); f.load(undefined,'imagen-workflow');
+  const {d:workflow} = f.definitions.get('imagen_workflow');
+  const exec = {agent:f.agent,signal:new AbortController().signal};
+  const call = async args => {
+    const result = await workflow.execute(args, exec);
+    const blocks = workflow.output.render(args, result);
+    assert.deepEqual(blocks.map(block => block.type), ['text']);
+    assert.deepEqual(JSON.parse(blocks[0].text), result);
+    return result;
+  };
+  assert.equal((await call({action:'list'})).workflows[0].id, 'example');
+  assert.deepEqual((await call({action:'inspect',workflow_id:'example'})).graph, graph);
+  const current = await call({action:'inspect'});
+  assert.deepEqual(current.graph, graph);
+  assert.equal(current.draft, null);
+  f.api.dispose();
+});
+
 test('session selection gates the skill and both tools through startup, re-enable and disposal', async () => {
   const f = fixture();
   assert.ok(f.registeredSkills.has('imagen'));

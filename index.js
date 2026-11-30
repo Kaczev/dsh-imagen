@@ -4,11 +4,12 @@ import { Config, validateConfig } from './host/config.mjs';
 import { installApi } from './host/api.mjs';
 import { installTools } from './host/tools.mjs';
 import { workflowHasActiveTrigger } from './host/workflows.mjs';
+import { createWorkflowActions } from './host/workflow-actions.mjs';
 import { generate } from './providers/generate.mjs';
 
 export { Config };
 export const name = 'dsh-imagen';
-export const inject = ['connection', 'credentials', 'configEditor', 'attachments', 'tools', 'skills', 'agents', 'llm'];
+export const inject = ['connection', 'credentials', 'configEditor', 'attachments', 'tools', 'skills', 'agents', 'llm', 'systemPrompt'];
 
 function skill(name) {
   const directory = new URL(`./skills/${name}/`, import.meta.url);
@@ -31,11 +32,12 @@ export function apply(ctx, rawConfig) {
   const tools = installTools(ctx, {
     getSelection: api.state.getSelection,
     workflowHasActiveTrigger,
+    workflowActions: createWorkflowActions(api.state),
     generate: async (selection, args, options) => {
       const apiKey = selection.connectionId ? await api.state.getApiKey(selection.connectionId, selection.url) : undefined;
       return generate({ ...selection, apiKey }, args, options, ctx.attachments);
     },
-    skills: { imagen }, taskStore: api.taskStore,
+    skills: { imagen, workflow:skill('imagen-workflow') }, taskStore: api.taskStore,
   });
   api.attachTools(tools);
   ctx.effect(() => () => { tools?.dispose?.(); api.dispose(); removeKrea?.(); });

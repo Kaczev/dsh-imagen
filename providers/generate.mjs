@@ -1,6 +1,7 @@
 import { randomInt, randomUUID } from 'node:crypto';
 import { MAX_GIF_BYTES, readBoundedBytes, saveAnimations } from '../host/animation.mjs';
-import { loadWorkflowCanvas } from '../host/workflows.mjs';
+import { loadWorkflowFile, validateWorkflowGraph } from '../host/workflows.mjs';
+import { activeTrigger } from './lora.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 
 export function endpoint(value) {
@@ -101,23 +102,32 @@ async function apiGenerate(s, a, { signal }, attachments) {
 }
 function asImage(data,i) {
   const hex = data.subarray(0,8).toString('hex');
-  const type = hex === '89504e470d0a1a0a' ? 'png' : hex.startsWith('ffd8ff') ? 'jpeg' : data.toString('ascii',8,12) === 'WEBP' ? 'webp' : hex.startsWith('47494638') ? 'gif' : '';
+  const type = hex === '89504e470d0a1a0a' ? 'png' : hex.startsWith('ffd8ff') ? 'jpeg' : hex.startsWith('47494638') ? 'gif' : data.toString('ascii',8,12) === 'WEBP' ? 'webp' : '';
   if (!type) throw Error('Provider returned an unsupported image format.');
   return { data, mediaType:`image/${type}`, name:`imagen-${i+1}.${type}` };
 }
-export function bind(graph, slot, value) {
-  const match = /^(\w+)\.([\w-]+)$/.exec(slot || '');
-  if (!match || !Object.hasOwn(graph,match[1]) || !Object.hasOwn(graph[match[1]].inputs || {}, match[2])) throw Error(`Invalid workflow binding: ${slot}`);
-  graph[match[1]].inputs[match[2]] = value;
-}
-async function importedGraph(s, base, signal, triggerWord) {
-  const canvas = await loadWorkflowCanvas(s.workflowFolder, s.path);
-  if (triggerWord !== undefined) {
-    const { activeTrigger } = await import('./lora.mjs');
-    const trigger = activeTrigger(canvas);
-    if (!trigger) throw Error('The saved workflow no longer exposes an active LoRA trigger. Check the saved LoRA switch before retrying.');
-    trigger.apply(triggerWord);
+export function resolveWorkflowBinding(graph, slot) {
+  let target;
+  if (typeof slot === 'string') {
+    for (let dot = slot.indexOf('.'); dot !== -1; dot = slot.indexOf('.', dot + 1)) {
+      const id = slot.slice(0, dot);
+      const key = slot.slice(dot + 1);
+      if (!id || !key || !Object.hasOwn(graph, id)) continue;
+      const inputs = graph[id]?.inputs;
+      if (!inputs || !Object.hasOwn(inputs, key)) continue;
+      if (target) throw Error(`Ambiguous workflow binding: ${slot}`);
+      target = {inputs, key};
+    }
   }
+  if (!target) throw Error(`Invalid workflow binding: ${slot}`);
+  return target;
+}
+export function bind(graph, slot, value) {
+  const {inputs, key} = resolveWorkflowBinding(graph, slot);
+  inputs[key] = value;
+}
+export async function compileWorkflowCanvas(canvas, base, signal, options) {
+  base = endpoint(base);
   const subgraphs = canvas.definitions?.subgraphs || [];
   const virtual = new Set(['Reroute','PrimitiveNode','Note','MarkdownNote',...subgraphs.map(g => g.id)]);
   const types = [...new Set([canvas,...subgraphs].flatMap(g => g.nodes.map(node => node.type)).filter(type => !virtual.has(type)))];
@@ -129,19 +139,108 @@ async function importedGraph(s, base, signal, triggerWord) {
     }));
   }
   const {compileCanvas} = await import('./canvas.mjs');
-  return compileCanvas(canvas, objectInfo);
+  return compileCanvas(canvas, objectInfo, options);
 }
+
+const MAX_BINDING_DEFINITIONS = 32;
+const MAX_DEFINITION_BYTES = 512 * 1024;
+const BINDING_DEFINITIONS_TIMEOUT = 2000;
+
+async function readBindingDefinition(base, type, signal) {
+  const response = await request(`${base}/object_info/${encodeURIComponent(type)}`, {signal});
+  if (!response.body) return;
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of response.body) {
+    length += chunk.byteLength;
+    if (length > MAX_DEFINITION_BYTES) return;
+    chunks.push(chunk);
+  }
+  const data = JSON.parse(Buffer.concat(chunks, length).toString('utf8'));
+  if (!data || !Object.hasOwn(data, type)) return;
+  const info = data[type];
+  if (info && typeof info === 'object' && !Array.isArray(info)) return info;
+}
+
+async function bindingDefinitions(base, types, signal) {
+  const definitions = Object.create(null);
+  if (!base || !types.length) return definitions;
+  try { base = endpoint(base); } catch { return definitions; }
+  const timeout = AbortSignal.timeout(BINDING_DEFINITIONS_TIMEOUT);
+  const lookupSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  const candidates = types.filter(type => type !== '.' && type !== '..').slice(0, MAX_BINDING_DEFINITIONS);
+  for (let i = 0; i < candidates.length && !lookupSignal.aborted; i += 8) {
+    await Promise.all(candidates.slice(i, i + 8).map(async type => {
+      try {
+        const info = await readBindingDefinition(base, type, lookupSignal);
+        if (info) definitions[type] = info;
+      } catch { /* Node definitions are optional for raw API workflows. */ }
+    }));
+  }
+  signal?.throwIfAborted();
+  return definitions;
+}
+
+export async function detectWorkflowBindings(graph, base, signal) {
+  signal?.throwIfAborted();
+  validateWorkflowGraph(graph);
+  const {bindingDefinitionTypes, inferBindings} = await import('./canvas.mjs');
+  signal?.throwIfAborted();
+  const objectInfo = await bindingDefinitions(base, bindingDefinitionTypes(graph), signal);
+  signal?.throwIfAborted();
+  const {bindings, warnings} = inferBindings(graph, objectInfo, {strict:false});
+
+  // Dotted node IDs and nested input names may produce the same slot string.
+  for (const [capability, keys] of [
+    ['positive prompt', ['prompt']], ['seed', ['seed']], ['reference image', ['images']],
+    ['resolution', ['width', 'height', 'ratio', 'megapixels', 'ratioValues']],
+  ]) {
+    const slots = keys.filter(key => key !== 'ratioValues').flatMap(key => bindings[key] ?? []);
+    try {
+      for (const slot of slots) resolveWorkflowBinding(graph, slot);
+    } catch {
+      for (const key of keys) delete bindings[key];
+      warnings.push(`An ambiguous ${capability} binding was omitted.`);
+    }
+  }
+  return {bindings, warnings};
+}
+
 export async function prepareWorkflow(s, a, signal) {
-  const compiled = s.path ? await importedGraph(s, endpoint(s.url), signal, a.lora_trigger_word) : {graph:structuredClone(s.graph), bindings:s.bindings};
+  if (s.supportsImages === false && a.images?.length) throw Error('This workflow does not accept input images.');
+  const source = s.path ? await loadWorkflowFile(s.workflowFolder, s.path) : undefined;
+  const canvas = source?.canvas;
+  if (a.lora_trigger_word !== undefined && s.path) {
+    const trigger = canvas && activeTrigger(canvas);
+    if (!trigger) throw Error('The saved workflow no longer exposes an active LoRA trigger. Check the saved LoRA switch before retrying.');
+    trigger.apply(a.lora_trigger_word);
+  }
+  const compiled = canvas
+    ? await compileWorkflowCanvas(canvas, s.url, signal)
+    : {graph:source?.graph ?? structuredClone(s.graph), bindings:s.bindings ?? {}};
   const {graph, bindings} = compiled;
-  bind(graph, bindings.prompt, a.prompt);
+  if (s.supportsPrompt !== false) bind(graph, bindings.prompt, a.prompt);
+  const override = a.resolution !== undefined || a.aspect_ratio !== undefined;
+  if (override && (s.resolutionEnabled === false || s.resolutionBound === false)) {
+    throw Error('Resolution overrides are disabled for this workflow.');
+  }
+  const sizing = bindings.width || bindings.height;
+  const selector = bindings.ratio || bindings.megapixels || bindings.ratioValues;
+  if (!sizing && !selector) {
+    if (override || canvas || s.resolutionBound === true) throw Error('Cannot identify the workflow’s resolution controls.');
+    return compiled;
+  }
   const edge = a.resolution === undefined ? s.resolution ?? s.resolutions?.[0] : a.resolution;
-  const saved = slot => { const [id,key] = slot.split('.'); return graph[id].inputs[key]; };
-  if (s.path && bindings.megapixels) {
-    const ratio = a.aspect_ratio === undefined
-      ? Object.keys(bindings.ratioValues).find(key => bindings.ratioValues[key] === saved(bindings.ratio))
-      : a.aspect_ratio;
-    if (!Object.hasOwn(bindings.ratioValues, ratio)) throw Error(`The workflow does not support aspect ratio ${ratio ?? saved(bindings.ratio)}.`);
+  if (edge === undefined && !override && !canvas) return compiled;
+  const saved = slot => {
+    const {inputs, key} = resolveWorkflowBinding(graph, slot);
+    return inputs[key];
+  };
+  if (selector) {
+    if (!bindings.ratio || !bindings.megapixels || !bindings.ratioValues) throw Error('Cannot identify the workflow’s resolution controls.');
+    const label = saved(bindings.ratio);
+    const ratio = a.aspect_ratio === undefined ? Object.keys(bindings.ratioValues).find(key => bindings.ratioValues[key] === label) : a.aspect_ratio;
+    if (!Object.hasOwn(bindings.ratioValues, ratio)) throw Error(`The workflow does not support aspect ratio ${ratio ?? label}.`);
     const [width, height] = pixels(edge, ratio);
     bind(graph, bindings.ratio, bindings.ratioValues[ratio]);
     // ComfyUI's ResolutionSelector uses 1024² pixels per megapixel and applies its own multiple.
@@ -187,7 +286,9 @@ async function comfyGenerate(s,a,{signal,onProgress},attachments) {
           for (const file of files.slice(0,a.count-images.length)) {
             const params = new URLSearchParams({filename:file.filename,subfolder:file.subfolder || '',type:file.type});
             const bytes = Buffer.from(await (await request(`${base}/view?${params}`,{signal})).arrayBuffer());
-            images.push(asImage(bytes,images.length));
+            const image = asImage(bytes,images.length);
+            if (image.mediaType === 'image/gif') throw Error('GIF output is only supported by OpenAI-compatible models.');
+            images.push(image);
           }
           onProgress?.(`${images.length}/${a.count}`);
           break;

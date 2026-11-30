@@ -33,7 +33,7 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
     const response=await fetch(base+path,{cache:'no-store',credentials:'same-origin',...init});
     let data;
     try{data=await response.json();}catch{throw Error(`Imagen: HTTP ${response.status} (expected JSON)`);}
-    if(!response.ok||data?.ok===false)throw Error(data?.error||data?.message||'HTTP '+response.status);
+    if(!response.ok||data?.ok===false)throw Object.assign(Error(data?.error||data?.message||'HTTP '+response.status),{status:response.status});
     return data;
   }
   const query=(session,id)=>new URLSearchParams(id?{session,id}:{session}).toString();
@@ -55,29 +55,58 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
     const ModelSelect = createImagenModelSelect({R, ui, createPortal, t, glyph});
     function Composer({sessionId}) {
       const [snapshot, setSnapshot] = R.useState(null);
-      const version = R.useRef(0);
-      async function synchronize(choice) {
-        if (!sessionId) return;
+      const version = R.useRef(0), writing = R.useRef(null);
+      async function synchronize(choice, quiet = false) {
+        if (!sessionId || writing.current?.sessionId === sessionId) return false;
         const revision = ++version.current;
-        setSnapshot(previous => ({sessionId, catalog: previous?.sessionId === sessionId ? previous.catalog : null, loading:true}));
+        const write = choice ? {sessionId, invalidated:false} : null;
+        if (write) writing.current = write;
+        if (!quiet) setSnapshot(previous => ({sessionId, catalog: previous?.sessionId === sessionId ? previous.catalog : null, loading:true}));
         try {
           const catalog = await request('selection?' + query(sessionId), choice && post(choice));
           if (revision === version.current) setSnapshot({sessionId, catalog});
+          return revision === version.current;
         } catch (error) {
-          if (revision === version.current) setSnapshot(previous => ({...previous, loading:false, error:error.message}));
+          if (revision === version.current) setSnapshot(previous => ({...previous, sessionId, loading:false, error:error.message}));
+          return false;
+        } finally {
+          if (write && writing.current === write) {
+            writing.current = null;
+            if (write.invalidated) void synchronize(undefined, true);
+          }
         }
       }
       R.useEffect(() => {
+        if (!sessionId) return;
         const refresh = () => synchronize();
+        const events = typeof EventSource === 'function' ? new EventSource(base + 'selection-events?' + query(sessionId)) : null;
+        if (events) {
+          const invalidate = () => {
+            const write = writing.current;
+            if (write?.sessionId === sessionId) write.invalidated = true;
+            else void synchronize(undefined, true);
+          };
+          events.onopen = invalidate;
+          events.onmessage = invalidate;
+        }
         void refresh();
         selectionListeners.add(refresh);
-        return () => { version.current++; selectionListeners.delete(refresh); };
+        return () => {
+          version.current++;
+          if (writing.current?.sessionId === sessionId) writing.current = null;
+          selectionListeners.delete(refresh);
+          if (events) {
+            events.onopen = events.onmessage = null;
+            events.close();
+          }
+        };
       }, [sessionId]);
       const state = snapshot?.sessionId === sessionId ? snapshot : null;
       const catalog = state?.catalog;
-      return h(R.Fragment, null, sheet(), h(ModelSelect, {sessionId, models:catalog?.options,
+      const models = catalog?.options.map(option => option.custom ? {...option, name:t('自定义工作流','Custom workflow')} : option);
+      return h(R.Fragment, null, sheet(), h(ModelSelect, {sessionId, models,
         selected:catalog && {id:catalog.id || 'off', resolution:catalog.resolution || ''},
-        loading:state?.loading ?? !state, error:state?.error, onRetry:() => synchronize(), onSelect:synchronize}));
+        loading:state?.loading ?? !state, error:state?.error, onRetry:() => synchronize(), onSelect:synchronize, onOpen:() => synchronize(undefined,true)}));
     }
     function providerHeader({name, custom, credential, editing, toggle, remove}) {
       const edit=t('编辑','Edit');
@@ -138,7 +167,7 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
     const autofocusRows = new WeakSet();
     const rowKey = row => { if (!rowKeys.has(row)) rowKeys.set(row, crypto.randomUUID()); return rowKeys.get(row); };
     const modelIdError = (row, rows) => !row.id.trim() ? t('请输入模型 ID。','Enter a model ID.') : rows.some(other=>other!==row && other.id.trim()===row.id.trim()) ? t('模型 ID 已存在。','This model ID is already listed.') : '';
-    const newModel=c=>({id:c.id,name:c.name||c.id,supportsImages:false,resolutionEnabled:true,resolutions:[1024]});
+    const newModel=c=>({id:c.id,name:c.name||c.id,supportsImages:false,resolutionEnabled:false,resolutions:[1024]});
     const levelsOf = item => item.resolutions ?? [1024];
     function levelError(levels, index) {
       const value = Number(levels[index]);
@@ -148,17 +177,20 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
       return levels.some((other,i)=>i!==index && Number(other)===value)
         ? t('此尺寸已存在。','This size is already listed.') : '';
     }
-    function resolutionEditor(item, update, position) {
+    function resolutionEditor(item, update, position, sizeAllowed) {
       const levels = levelsOf(item);
       const nextPreset = [1024,2048,4096].find(size => !levels.some(value => Number(value) === size)) ?? '';
-      const enabled = item.resolutionEnabled !== false;
+      const enabled = sizeAllowed && item.resolutionEnabled !== false;
       const label = t('分辨率','Resolution');
       const shortEdge = t('短边（像素）','Short edge (px)');
-      const help = t('按短边像素数设置档位。关闭后使用第一个档位。','Set presets by short-edge length in pixels. Turning this off uses the first preset.');
+      const help = sizeAllowed
+        ? t('在输入框旁选的分辨率是默认值，模型可在每次生成时另选分辨率。关闭后使用第一个档位（新建时为 1024 像素）。',
+            'The resolution you pick next to the message box is the default. The model can choose a different resolution for each generation. With this off, the first preset is used (1024 px for new entries).')
+        : t('此工作流使用图内保存的尺寸。','This workflow uses the dimensions saved in its graph.');
       return h('div',{className:ms('modelReasoning'),role:'group','aria-label':label+' '+position},
         h('div',{className:ms('modelReasoningHead')},h('span',{className:ms('modelFieldLabel','modelReasoningLabel')},label,
           h(ui.Tooltip,{label:help,side:'right',delayMs:0,focusDelayMs:0,portal:true,openOnClick:true},h('button',{type:'button',className:ms('helpButton'),'aria-label':help},'?'))),
-          h(ui.Switch,{label:label+' '+position,checked:enabled,onChange:resolutionEnabled=>update({resolutionEnabled})})),
+          h(ui.Switch,{label:label+' '+position,checked:enabled,disabled:!sizeAllowed,onChange:resolutionEnabled=>update({resolutionEnabled})})),
         enabled && h(R.Fragment,null,h('span',{className:ms('modelFieldLabel')},shortEdge),
           ...levels.map((level,index)=>{
             const error = levelError(levels,index), errorId = `imn-size-error-${position}-${index}`;
@@ -205,7 +237,11 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
       };
       const canDrop = editor.dragging !== null && editor.dragging !== key;
       const reorderHelp=t('拖拽排序，或使用上下方向键。','Drag to reorder, or use the up and down arrow keys.');
-      const imageAllowed=apiModel||Boolean(item.bindings?.images?.length);
+      const rawWorkflow = !apiModel && (item.format === 'api' || !item.path);
+      const promptAllowed = apiModel || !rawWorkflow || Boolean(item.bindings?.prompt);
+      const imageAllowed = apiModel || Boolean(item.bindings?.images?.length);
+      const {width,height,ratio,megapixels,ratioValues} = item.bindings ?? {};
+      const sizeAllowed = !rawWorkflow || Boolean((width && height) || (ratio && megapixels && ratioValues));
       function input(label, value, attrs) {
         return h('input',{className:ms('input'),type:'text',value,placeholder:label,'aria-label':label+' '+position,...attrs});
       }
@@ -226,7 +262,7 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
           h('label',{className:ms('modelField','modelName')},h('span',{className:ms('modelFieldLabel','modelNameLabel')},name),input(name,item.name||'',{readOnly:!apiModel,onFocus:()=>{if(!expanded)editor.toggle(key);},onChange:e=>update({name:e.target.value})})),
           expanded && h('div',{className:ms('modelAdvanced')},h('div',{className:ms('modelTypes')},h('fieldset',{'aria-label':t('输入类型','Input types')+' '+position},
             h('legend',{className:ms('modelFieldLabel')},t('输入类型','Input types')),h('div',{className:ms('modelInputChoices')},
-              h(ui.Checkbox,{label:t('文本','Text'),checked:true,disabled:true}),h(ui.Checkbox,{label:t('图片','Image'),checked:imageAllowed&&(item.supportsImages??!apiModel),disabled:!imageAllowed,onChange:supportsImages=>update({supportsImages})}))),apiModel&&outputEditor(item,update,position)),resolutionEditor(item,update,position))));
+              h(ui.Checkbox,{label:t('文本','Text'),checked:promptAllowed&&item.supportsPrompt!==false,disabled:true}),h(ui.Checkbox,{label:t('图片','Image'),checked:imageAllowed&&(item.supportsImages??!apiModel),disabled:!imageAllowed,onChange:supportsImages=>update({supportsImages})}))),apiModel&&outputEditor(item,update,position)),resolutionEditor(item,update,position,sizeAllowed))));
     }
     function Connection({c,update,remove,editing,toggle}){
       const [customOpen,setCustomOpen]=R.useState(!c.url),[catalog,setCatalog]=R.useState(null),[busy,work]=R.useState(false),[err,fail]=R.useState('');
@@ -275,7 +311,7 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
           discoveries({...makePicker(workflows),target});
         }catch(e){notify(e.message);}finally{work(false);}
       }
-      const flowDraft=catalog?pickerState(catalog,cfg.workflows.filter(w=>!w.path||catalog.target===cfg.workflowFolder),({id,name,path})=>({id,name,path,resolutions:[1024],resolutionEnabled:true})):[];
+      const flowDraft=catalog?pickerState(catalog,cfg.workflows.filter(w=>!w.path||catalog.target===cfg.workflowFolder),entry=>({...entry,resolutions:[1024],resolutionEnabled:entry.format!=='api'})):[];
       function acceptFlow(){
         set(c=>({...c,workflowFolder:catalog.target,workflows:flowDraft.rows}));draftFolder(catalog.target);discoveries(null);
       }
@@ -284,7 +320,7 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
         return !levels.length || levels.some((_,i)=>levelError(levels,i));
       });
       const invalidProvider = cfg.connections.find(c=>c.models.some(row=>modelIdError(row,c.models)));
-       const invalidMessage = invalidProvider ? t('请检查模型 ID：','Check model IDs for ') + invalidProvider.name : invalidRow ? t('请检查分辨率档位：','Check resolution presets for ') + (invalidRow.name || invalidRow.id) : '';
+      const invalidMessage = invalidProvider ? t('请检查模型 ID：','Check model IDs for ') + invalidProvider.name : invalidRow ? t('请检查分辨率档位：','Check resolution presets for ') + (invalidRow.name || invalidRow.id) : '';
       const numericRow = row => row.resolutions ? {...row,resolutions:row.resolutions.map(Number)} : row;
       async function save(){if(invalidRow||invalidProvider)return;notify('');work(true);try{
         const clean={...cfg,workflowFolder:folder.trim(),workflows:cfg.workflows.map(numericRow),connections:cfg.connections.map(({hasKey,keyPreview,endpointEdited,apiKey,...c})=>({...c,models:c.models.map(row=>({...numericRow(row),id:row.id.trim()})),...apiKey?{apiKey}:{}}))};
@@ -310,7 +346,8 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
                 discoveryDialog(catalog,discoveries,flowDraft,true,acceptFlow),
                 h('div',{className:ms('modelList')},...cfg.workflows.map(w=>modelRow(w,p=>patch('workflows',w.id,p),()=>drop('workflows',w.id),false,cfg.workflows,rows=>update('workflows',rows),editor))))))), 
         button(t('添加提供商','Add provider'),addConnection,false,'imn-add-provider'),
-        h('div',{className:'imn-editor-actions'},h('p',{role:'status'},invalidMessage||msg),button(t('保存配置','Save settings'),save,busy||!!invalidRow||!!invalidProvider||(folderChanged&&cfg.workflows.some(w=>w.path)),'imn-primary'))));
+        h('div',{className:'imn-editor-actions'},h('p',{role:'status'},invalidMessage||msg),
+          button(t('保存配置','Save settings'),save,busy||!!invalidRow||!!invalidProvider||(folderChanged&&cfg.workflows.some(w=>w.path)),'imn-primary'))));
     }
     // @include tool-views.js
     const {GenerateView,TaskView} = createImagenToolViews({R,t,glyph,base,request,post,query,sheet});

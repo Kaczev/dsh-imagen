@@ -4,8 +4,8 @@ import { createServer } from 'node:http';
 import path from 'node:path';
 import os from 'node:os';
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
-import { discoverWorkflows, loadWorkflowCanvas } from '../host/workflows.mjs';
-import { generate, prepareWorkflow } from './generate.mjs';
+import { discoverWorkflows, loadWorkflowCanvas, saveWorkflowGraph } from '../host/workflows.mjs';
+import { compileWorkflowCanvas, generate, prepareWorkflow } from './generate.mjs';
 
 test('a normal canvas can be discovered and submitted with a one-call resolution override', async t => {
   const folder = await mkdtemp(path.join(os.tmpdir(), 'imagen-canvas-'));
@@ -35,6 +35,9 @@ test('a normal canvas can be discovered and submitted with a one-call resolution
   await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
   t.after(() => server.close());
   const selected={...found[0],kind:'comfy',workflowFolder:folder,url:`http://127.0.0.1:${server.address().port}`,resolution:768};
+  const compiled = await compileWorkflowCanvas(canvas, `${selected.url}/`, AbortSignal.timeout(4000));
+  assert.equal(compiled.bindings.prompt, '1.prompt');
+  assert.equal(compiled.graph[1].inputs.prompt, 'old');
   for (const overrides of [{resolution:640,aspect_ratio:'7:4'},{}]) {
     const images=await generate(selected,{prompt:'portrait',count:1,...overrides},{signal:AbortSignal.timeout(4000)},{saveImages:async x=>x});
     assert.deepEqual(images[0].data,png);
@@ -59,4 +62,51 @@ test('a normal canvas can be discovered and submitted with a one-call resolution
     assert.deepEqual(graph[1].inputs.width,['3',0]);
   }
   await assert.rejects(prepareWorkflow(selector,{prompt:'test',aspect_ratio:'7:4'}), /does not support aspect ratio/);
+});
+
+test('submits an API workflow without object_info and rejects GIF bytes from ComfyUI image results', async t => {
+  const folder = await mkdtemp(path.join(os.tmpdir(), 'imagen-raw-workflow-'));
+  t.after(() => rm(folder, {recursive:true, force:true}));
+  const graph = {
+    '4:1': {class_type:'Draw', inputs:{prompt:'embedded', width:744, height:1000}},
+    7: {class_type:'SaveImage', inputs:{images:['4:1', 0]}},
+  };
+  const saved = await saveWorkflowGraph(folder, 'raw', graph);
+  const png = await readFile(new URL('../assets/icon.png', import.meta.url));
+  const calls = [];
+  const submissions = [];
+  let responseImage = png;
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://local');
+    calls.push(url.pathname);
+    if (url.pathname === '/prompt') {
+      let raw = '';
+      for await (const chunk of req) raw += chunk;
+      submissions.push(JSON.parse(raw).prompt);
+      res.end('{"prompt_id":"test"}');
+    } else if (url.pathname === '/history/test') {
+      res.end(JSON.stringify({test:{status:{completed:true}, outputs:{7:{images:[{filename:'result.png', type:'output'}]}}}}));
+    } else if (url.pathname === '/view') res.end(responseImage);
+    else { res.statusCode = 404; res.end(); }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const selected = {...saved, kind:'comfy', workflowFolder:folder, url:`http://127.0.0.1:${server.address().port}`, resolution:2048, supportsPrompt:false};
+  const options = {signal:AbortSignal.timeout(4000)};
+  let delivered = 0;
+  const attachments = {saveImages:async images => { delivered++; return images; }};
+  const images = await generate(selected, {count:1, prompt:'ignore'}, options, attachments);
+  assert.deepEqual(images[0].data, png);
+  assert.deepEqual(submissions[0], graph);
+  const withPrompt = {...selected, supportsPrompt:true, bindings:{prompt:'4:1.prompt'}};
+  const prepared = await prepareWorkflow(withPrompt, {prompt:'bound'});
+  assert.deepEqual(prepared.graph['4:1'].inputs, {prompt:'bound', width:744, height:1000});
+  await assert.rejects(prepareWorkflow(selected, {resolution:640}), /resolution controls/);
+  await assert.rejects(prepareWorkflow(selected, {aspect_ratio:'1:1'}), /resolution controls/);
+  await assert.rejects(prepareWorkflow(selected, {lora_trigger_word:'trigger'}), /no longer exposes an active LoRA trigger/);
+  responseImage = Buffer.from('GIF89aXXWEBP');
+  await assert.rejects(generate(selected, {count:1}, options, attachments), /GIF output is only supported/);
+  assert.equal(delivered, 1);
+  assert.deepEqual(submissions, [graph, graph]);
+  assert.deepEqual(calls, ['/prompt', '/history/test', '/view', '/prompt', '/history/test', '/view']);
 });

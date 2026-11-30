@@ -80,7 +80,7 @@ function createImagenModelSelect({ R, ui, createPortal, t: text, glyph }) {
         empty: () => label('请在「插件 → Imagen → 配置」中添加模型或工作流', 'Add a model or workflow in Plugins → Imagen → Configuration'),
         loading: () => label('正在读取…', 'Loading…'), retry: () => label('重试', 'Retry'),
     };
-    return function ImagenModelSelect({ models = [], selected = null, onSelect = () => {}, loading = false, error = null, onRetry = () => {}, sessionId }) {
+    return function ImagenModelSelect({ models = [], selected = null, onSelect = () => {}, onOpen = () => {}, loading = false, error = null, onRetry = () => {}, sessionId }) {
         const [open, setOpen] = useState(false), [pane, setPane] = useState('root'), [query, setQuery] = useState(''), [highlightedIndex, setHighlightedIndex] = useState(null);
         const rootRef = useRef(null), triggerRef = useRef(null), searchRef = useRef(null), menuRef = useRef(null), groupsRef = useRef(null), rowRefs = useRef([]);
         const id = useId().replaceAll(':', '');
@@ -121,6 +121,7 @@ function createImagenModelSelect({ R, ui, createPortal, t: text, glyph }) {
                 queueMicrotask(() => triggerRef.current?.focus());
         };
         const enter = () => {
+            onOpen();
             setQuery('');
             setHighlightedIndex(null);
             setPane(active ? 'root' : 'model');
@@ -131,22 +132,19 @@ function createImagenModelSelect({ R, ui, createPortal, t: text, glyph }) {
             setHighlightedIndex(null);
             setPane(next);
         };
+        const commit = choice => {
+            const result = onSelect(choice);
+            if (result?.then) void result.then(ok => { if (ok !== false) close(true); });
+            else if (result !== false) close(true);
+        };
         const chooseModel = model => {
-            if (model.synthetic) {
-                onSelect({ id: 'off', resolution: '' });
-                close(true);
-                return;
-            }
+            if (model.synthetic) return commit({ id: 'off', resolution: '' });
             const tiers = model.resolutionEnabled === false ? [] : model.resolutions || [];
             const resolution = tiers.includes(selected?.resolution) ? selected.resolution : tiers[0] || '';
-            onSelect({ id: model.id, resolution });
-            close(true);
+            commit({ id: model.id, resolution });
         };
         const chooseResolution = resolution => {
-            if (!active)
-                return;
-            onSelect({ id: active.id, resolution });
-            close(true);
+            if (active) commit({ id: active.id, resolution });
         };
         useEffect(() => { setOpen(false); setPane('root'); setQuery(''); setHighlightedIndex(null); }, [sessionId]);
         useEffect(() => {

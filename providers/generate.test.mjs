@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
-import { generate, listModels, pixels, prepareWorkflow } from './generate.mjs';
+import { compileWorkflowCanvas, detectWorkflowBindings, generate, listModels, pixels, prepareWorkflow, resolveWorkflowBinding } from './generate.mjs';
 
 test('short-edge sizing rounds both axes to 16 and guards unsafe dimensions', () => {
   assert.deepEqual(pixels(777, '5:3'), [1296, 784]);
@@ -21,6 +21,206 @@ test('inline graph keeps its saved ratio and accepts unlisted sizes and ratios',
   const override = await prepareWorkflow(s, {prompt:'b',resolution:640,aspect_ratio:'7:4'});
   assert.deepEqual(override.graph[1].inputs, {prompt:'b',width:1120,height:640});
   assert.deepEqual(s.graph[1].inputs, {prompt:'old',width:600,height:900});
+});
+
+test('resolution selector bindings work for inline graphs with optional prompt support', async () => {
+  const labels = {'1:1':'Square', '3:2':'Landscape'};
+  const s = {
+    graph:{'3.1':{inputs:{ratio:'Landscape', megapixels:3, 'options.prompt':'embedded'}}},
+    bindings:{ratio:'3.1.ratio', megapixels:'3.1.megapixels', ratioValues:labels, prompt:'3.1.options.prompt'},
+    supportsPrompt:false,
+    resolution:1024,
+  };
+  const defaults = await prepareWorkflow(s, {prompt:'ignored'});
+  assert.deepEqual(defaults.graph['3.1'].inputs, {ratio:'Landscape', megapixels:1.5, 'options.prompt':'embedded'});
+  const override = await prepareWorkflow({...s, supportsPrompt:true}, {prompt:'use me', resolution:768, aspect_ratio:'1:1'});
+  assert.deepEqual(override.graph['3.1'].inputs, {ratio:'Square', megapixels:0.5625, 'options.prompt':'use me'});
+  assert.deepEqual(s.graph['3.1'].inputs, {ratio:'Landscape', megapixels:3, 'options.prompt':'embedded'});
+  await assert.rejects(prepareWorkflow(s, {aspect_ratio:'9:16'}), /does not support aspect ratio/);
+});
+
+test('binding resolution rejects ambiguous input paths', () => {
+  const graph = {3:{inputs:{'1.prompt':'other'}}, '3.1':{inputs:{prompt:'embedded'}}};
+  assert.throws(() => resolveWorkflowBinding(graph, '3.1.prompt'), /Ambiguous workflow binding/);
+  assert.deepEqual(resolveWorkflowBinding({'3.1':graph['3.1']}, '3.1.prompt'), {inputs:graph['3.1'].inputs, key:'prompt'});
+  assert.throws(() => resolveWorkflowBinding(graph, '3.1.missing'), /Invalid workflow binding/);
+});
+
+test('inspecting an editor canvas flattens competing prompt inputs through the public compiler', async t => {
+  const canvas = {
+    nodes:[
+      {id:1, type:'Draw', widgets_values:['first']},
+      {id:2, type:'Draw', widgets_values:['second']},
+      {id:3, type:'SaveImage', inputs:[{name:'images', link:1}]},
+      {id:4, type:'SaveImage', inputs:[{name:'images', link:2}]},
+    ],
+    links:[[1, 1, 0, 3, 0], [2, 2, 0, 4, 0]],
+  };
+  const definitions = {
+    Draw:{input:{required:{prompt:['STRING']}}},
+    SaveImage:{output_node:true, input:{required:{images:['IMAGE']}}},
+  };
+  const server = createServer((req, res) => {
+    const type = req.url.split('/').pop();
+    res.end(JSON.stringify({[type]:definitions[type]}));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const signal = AbortSignal.timeout(4000);
+  await assert.rejects(compileWorkflowCanvas(canvas, base, signal), /positive prompt; found 2/);
+  const inspected = await compileWorkflowCanvas(canvas, base, signal, {inspect:true});
+  assert.deepEqual(Object.keys(inspected), ['graph']);
+  assert.equal(inspected.graph[1].inputs.prompt, 'first');
+  assert.equal(inspected.graph[2].inputs.prompt, 'second');
+});
+
+test('raw standard API graphs work offline without metadata and ignore disconnected nodes', async () => {
+  const graph = {
+    1:{class_type:'CLIPTextEncode', inputs:{text:'native prompt'}},
+    2:{class_type:'CLIPTextEncode', inputs:{text:'native negative'}},
+    3:{class_type:'EmptyLatentImage', inputs:{width:832, height:1216, batch_size:1}},
+    4:{class_type:'KSampler', inputs:{positive:['1', 0], negative:['2', 0], latent_image:['3', 0], seed:11}},
+    5:{class_type:'VAEDecode', inputs:{samples:['4', 0]}},
+    6:{class_type:'PreviewImage', inputs:{images:['5', 0]}},
+    7:{class_type:'LoadImage', inputs:{image:'unused.png'}},
+    8:{class_type:'KSampler', inputs:{seed:13}},
+    9:{class_type:'LoraLoader', inputs:{trigger_word:'keep this'}},
+  };
+  const before = structuredClone(graph);
+  const {bindings, warnings} = await detectWorkflowBindings(graph, 'http://127.0.0.1:1');
+  assert.deepEqual(bindings, {prompt:'1.text', seed:'4.seed', width:'3.width', height:'3.height'});
+  assert.deepEqual(warnings, ['No reference image input was identified.']);
+  assert.deepEqual(graph, before);
+});
+
+test('raw binding detection omits ambiguous and missing capabilities independently', async () => {
+  const graph = {
+    1:{class_type:'Draw', inputs:{prompt:'a', negative_prompt:'negative', width:768, height:1024}},
+    2:{class_type:'Draw', inputs:{positive_prompt:'b', width:1024, height:768}},
+    3:{class_type:'LoadImage', inputs:{image:'a.png'}},
+    4:{class_type:'ImageBatch', inputs:{image1:['1', 0], image2:['2', 0]}},
+    5:{class_type:'ImageBatch', inputs:{image1:['3', 0], image2:['4', 0]}},
+    6:{class_type:'SaveImage', inputs:{images:['5', 0], filename_prefix:'native'}},
+  };
+  const {bindings, warnings} = await detectWorkflowBindings(graph);
+  assert.deepEqual(bindings, {images:['3.image']});
+  assert.ok(warnings.some(note => /multiple positive prompt/i.test(note)));
+  assert.ok(warnings.some(note => /no seed/i.test(note)));
+  assert.ok(warnings.some(note => /multiple resolution/i.test(note)));
+
+  // Dotted input names and node IDs can both resolve to the same candidate slot.
+  const ambiguous = {
+    1:{class_type:'Other', inputs:{'x.prompt':'other'}},
+    '1.x':{class_type:'Draw', inputs:{prompt:'native', width:512, height:512}},
+    2:{class_type:'SaveImage', inputs:{images:['1.x', 0]}},
+  };
+  const result = await detectWorkflowBindings(ambiguous);
+  assert.deepEqual(result.bindings, {width:'1.x.width', height:'1.x.height'});
+  assert.ok(result.warnings.some(note => /ambiguous positive prompt/i.test(note)));
+  await assert.rejects(detectWorkflowBindings({1:{class_type:'SaveImage', inputs:{images:['missing', 0]}}}), /invalid.*link/i);
+
+  const branched = {
+    1:{class_type:'CLIPTextEncode', inputs:{text:'native positive'}},
+    2:{class_type:'OtherEncoder', inputs:{prompt:'native negative'}},
+    3:{class_type:'KSampler', inputs:{positive:['1', 0], negative:['2', 0], seed:1}},
+    4:{class_type:'KSampler', inputs:{positive_prompt:'competing positive', latent_image:['3', 0], seed:2}},
+    5:{class_type:'SaveImage', inputs:{images:['4', 0]}},
+  };
+  const competing = await detectWorkflowBindings(branched);
+  assert.deepEqual(competing.bindings, {});
+  assert.ok(competing.warnings.some(note => /multiple positive prompt/i.test(note)));
+  assert.ok(competing.warnings.some(note => /multiple seed/i.test(note)));
+  delete branched[4].inputs.positive_prompt;
+  assert.deepEqual((await detectWorkflowBindings(branched)).bindings, {prompt:'1.text'});
+});
+
+test('raw detection accepts custom image output and selector definitions when available', async t => {
+  const graph = {
+    1:{class_type:'CustomSelector', inputs:{aspect_ratio:'2:3 Portrait', megapixels:1.5}},
+    2:{class_type:'Draw', inputs:{prompt:'native', width:['1', 1], height:['1', 0]}},
+    3:{class_type:'CustomOutput', inputs:{rendered:['2', 0], caption:['4', 0]}},
+    4:{class_type:'Caption', inputs:{prompt:'output caption'}},
+  };
+  const definitions = {
+    CustomOutput:{output_node:true, input:{required:{rendered:['IMAGE'], caption:['STRING']}}},
+    CustomSelector:{output_name:['height', 'width'], input:{required:{aspect_ratio:[['1:1 Square', '2:3 Portrait']]}}},
+  };
+  const calls = [];
+  const server = createServer((req, res) => {
+    calls.push([req.method, req.url]);
+    const type = req.url.split('/').pop();
+    res.end(JSON.stringify({[type]:definitions[type]}));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const {bindings} = await detectWorkflowBindings(graph, base);
+  assert.deepEqual(bindings, {
+    prompt:'2.prompt', ratio:'1.aspect_ratio', megapixels:'1.megapixels',
+    ratioValues:{'1:1':'1:1 Square', '2:3':'2:3 Portrait'},
+  });
+  assert.deepEqual(calls.sort(), [['GET', '/object_info/CustomOutput'], ['GET', '/object_info/CustomSelector']]);
+  assert.equal(graph[1].inputs.megapixels, 1.5);
+  assert.deepEqual(graph[2].inputs.width, ['1', 1]);
+
+  // A missing custom output has no offline proof that it is an image output.
+  const offline = await detectWorkflowBindings(graph);
+  assert.deepEqual(offline.bindings, {});
+  assert.ok(offline.warnings.some(note => /no image output/i.test(note)));
+  delete definitions.CustomSelector;
+  const partial = await detectWorkflowBindings(graph, base);
+  assert.deepEqual(partial.bindings, {prompt:'2.prompt'});
+  assert.ok(partial.warnings.some(note => /resolution.*unavailable/i.test(note)));
+
+  definitions.CustomSelector = {
+    output_name:['height', 'width'], input:{required:{aspect_ratio:[['2:3 Portrait']]}},
+    description:'x'.repeat(600 * 1024),
+  };
+  assert.deepEqual(await detectWorkflowBindings(graph, base), partial);
+});
+
+test('raw binding discovery propagates cancellation while fetching optional definitions', async t => {
+  const controller = new AbortController();
+  let calls = 0;
+  const server = createServer(() => {
+    calls++;
+    controller.abort(new Error('cancel discovery'));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => {
+    server.close(resolve);
+    server.closeAllConnections();
+  }));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const graph = {
+    1:{class_type:'Draw', inputs:{prompt:'native'}},
+    2:{class_type:'CustomOutput', inputs:{images:['1', 0]}},
+  };
+  await assert.rejects(detectWorkflowBindings(graph, base, controller.signal), /cancel discovery/);
+  assert.equal(calls, 1);
+  await assert.rejects(detectWorkflowBindings(graph, base, controller.signal), /cancel discovery/);
+  assert.equal(calls, 1);
+});
+
+test('disabled image support rejects references even when the graph has an image binding', async () => {
+  const s = {graph:{1:{inputs:{image:'provided.png'}}}, bindings:{images:['1.image']}, supportsPrompt:false, supportsImages:false};
+  await assert.rejects(prepareWorkflow(s, {images:[{name:'new.png'}]}), /does not accept input images/);
+  const compiled = await prepareWorkflow(s, {images:[]});
+  assert.equal(compiled.graph[1].inputs.image, 'provided.png');
+});
+
+test('disabled legacy resolution overrides still use the workflow baseline', async () => {
+  const s = {
+    graph:{1:{inputs:{width:600, height:900}}}, bindings:{width:'1.width', height:'1.height'},
+    resolutions:[768], resolutionEnabled:false, supportsPrompt:false,
+  };
+  const defaults = await prepareWorkflow(s, {});
+  assert.deepEqual(defaults.graph[1].inputs, {width:768, height:1152});
+  await assert.rejects(prepareWorkflow(s, {resolution:640}), /overrides are disabled/);
+  await assert.rejects(prepareWorkflow(s, {aspect_ratio:'1:1'}), /overrides are disabled/);
+  const native = await prepareWorkflow({...s, bindings:{}, resolutionBound:false}, {});
+  assert.deepEqual(native.graph[1].inputs, {width:600, height:900});
 });
 
 test('OpenAI discovery, generation and multipart edits round-trip through HTTP', async t => {

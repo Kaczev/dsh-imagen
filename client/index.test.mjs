@@ -45,7 +45,7 @@ function nodes(n,type){return !n||typeof n!=='object'?[]:[...(n.type===type?[n]:
 function btn(n,label){return nodes(n,'button').find(b=>b.children[0]===label);}
 const cfg={connections:[{id:'c',url:'https://test.invalid',models:[],name:'C'}],workflows:[{id:'w',name:'Flow',graph:{},bindings:{},resolutions:[1024]}]};
 test('Chinese plugin detail opens the connection and workflow settings', async () => {
-  const app = harness(() => cfg, 'zh');
+  const app = harness(() => ({...cfg,workflows:[...cfg.workflows,{id:'canvas',name:'Canvas',path:'Canvas.json'}]}), 'zh');
   const key = '@kaczev/dsh-imagen';
   assert.equal(app.registrations.get(key).name, 'plugins.bundle.config');
   const render = app.mount(app.slots.get(key));
@@ -56,6 +56,16 @@ test('Chinese plugin detail opens the connection and workflow settings', async (
   assert.equal(nodes(page,'button').find(b=>b.props['aria-label']==='编辑 ComfyUI').props['aria-expanded'],false);
   assert.ok(btn(page,'添加提供商'));
   assert.ok(btn(page, '保存配置'));
+  nodes(page,'button').find(b=>b.props['aria-label']==='编辑 ComfyUI').props.onClick();
+  for (const i of [1,2]) nodes(render(),'button').find(b=>b.props['aria-label']===`模型选项 ${i}`).props.onClick({currentTarget:{focus(){}}});
+  const [graph, canvas] = nodes(render(),'switch');
+  assert.equal(graph.props.checked,false);
+  assert.equal(graph.props.disabled,true);
+  assert.equal(canvas.props.checked,true);
+  const tips=nodes(render(),'tooltip').filter(n=>n.children[0]?.children[0]==='?');
+  assert.equal(tips[0].props.label,'此工作流使用图内保存的尺寸。');
+  assert.match(tips[1].props.label,/输入框旁.*默认值.*每次生成.*另选分辨率/);
+  assert.match(tips[1].props.label,/关闭后.*第一个档位.*1024 像素/);
 });
 const catalog={id:'comfy:a',resolution:4096,options:[{id:'comfy:a',kind:'comfy',name:'Flow',resolutions:[1536,4096]},{id:'api:c:b',kind:'api',name:'API model',resolutions:[1024]}]};
 const trigger=tree=>nodes(tree,'button').find(b=>b.props['aria-haspopup']==='menu');
@@ -143,6 +153,53 @@ test('successful settings save reloads the mounted composer catalog',async()=>{
   settings();pane();await tick();await click(settings,'Save settings');await tick();const picker=pane().children[1];assert.match(trigger(app.mount(picker.type,picker.props)()).props.title,/Flow/);
   await picker.props.onSelect({id:'off',resolution:''});assert.deepEqual(app.calls.at(-1),{path:'./api/imagen/selection?session=s',body:{id:'off',resolution:''},credentials:'same-origin'});
 });
+test('composer follows workflow activations and defers refresh during a manual selection', async () => {
+  const sources = [];
+  class EventSource {
+    constructor(url) { this.url = url; sources.push(this); }
+    close() { this.closed = true; }
+  }
+  const custom = {id:'comfy:@custom',kind:'comfy',name:'Custom workflow',custom:true,resolutionEnabled:false,resolutions:[]};
+  const saved = {id:'comfy:b',kind:'comfy',name:'Saved B',resolutions:[1024]};
+  const initial = {...catalog,options:[...catalog.options,saved,custom]};
+  let current = initial, finishPost;
+  const app = harness((url, body) => {
+    if (body) return new Promise(resolve => { finishPost = resolve; });
+    return url.endsWith('session=author') ? current : initial;
+  }, 'zh', {EventSource});
+  const pane = app.mount(app.slots.get('imagen'),{sessionId:'author'});
+  const picker = () => pane().children[1];
+  const label = () => {
+    const view = picker();
+    return trigger(app.mount(view.type,view.props)()).props.title;
+  };
+  picker(); await tick();
+  assert.match(label(),/Flow/);
+  const source = sources[0];
+  assert.equal(source.url,'./api/imagen/selection-events?session=author');
+  current = {...initial,id:saved.id,resolution:1024};
+  source.onopen(); await tick();
+  assert.match(label(),/Saved B/);
+  current = {...initial,id:custom.id,resolution:''};
+  source.onmessage(); await tick();
+  assert.match(label(),/自定义工作流/);
+
+  const post = picker().props.onSelect({id:saved.id,resolution:1024});
+  const count = app.calls.length;
+  source.onmessage();
+  assert.equal(app.calls.length,count);
+  finishPost({...initial,id:saved.id,resolution:1024});
+  await post; await tick();
+  assert.equal(app.calls.length,count + 1);
+  assert.match(label(),/自定义工作流/);
+
+  pane({sessionId:'other'}); await tick();
+  assert.equal(source.closed,true);
+  assert.equal(source.onmessage,null);
+  assert.equal(sources[1].url,'./api/imagen/selection-events?session=other');
+  assert.equal(pane({sessionId:'other'}).children[1].props.selected.id,initial.id);
+});
+
 test('saving preserves embedded graph and internal settings and clears the write-only key',async()=>{
   const data={...cfg,background:true,kreaEnabled:true};const app=harness(()=>data),render=settingsView(app);render();await tick();
   assert.equal(nodes(render(),'textarea').length,0);connectionOf(render()).props.update({apiKey:'draft'});
@@ -169,6 +226,14 @@ test('model catalog and inline drafts stay in custom settings and validate befor
   assert.equal(ids()[0].props.value,'');assert.equal(ids()[0].props.autoFocus,true);
   assert.equal(ids()[0].props['aria-invalid'],true);
   assert.equal(btn(settings(),'Save settings').props.disabled,true);
+  findButton(render(),'Model options 1').props.onClick({currentTarget:{focus(){}}});
+  const initial=nodes(render(),'switch')[0];
+  assert.equal(initial.props.checked,false);
+  assert.equal(initial.props.disabled,false);
+  const help=nodes(render(),'tooltip').find(n=>n.children[0]?.children[0]==='?').props.label;
+  assert.match(help,/pick next to the message box is the default/);
+  assert.match(help,/different resolution for each generation/);
+  assert.match(help,/first preset.*1024 px/);
   const key=rows()[0].props.key;
   enter(ids()[0],' custom ');
   assert.equal(rows()[0].props.key,key);
@@ -182,7 +247,10 @@ test('model catalog and inline drafts stay in custom settings and validate befor
   findButton(render(),'Delete model 2').props.onClick();
   assert.equal(btn(settings(),'Save settings').props.disabled,false);
   await click(settings,'Save settings');
-  assert.equal(app.calls.at(-1).body.connections[0].models[0].id,'custom');
+  const added=app.calls.at(-1).body.connections[0].models[0];
+  assert.equal(added.id,'custom');
+  assert.equal(added.resolutionEnabled,false);
+  assert.deepEqual(added.resolutions,[1024]);
 });
 test('workflow discovery and selection store relative path, tiers and workflow folder',async()=>{
   const candidate={id:'flow-a',name:'Portrait',path:'portraits/Portrait.json'};
@@ -214,7 +282,7 @@ test('workflow discovery and selection store relative path, tiers and workflow f
   checkbox.props.onChange({target:{checked:false}});confirm();assert.deepEqual(nodes(render(),'li').filter(n=>n.props.className==='imn-ms-modelEntry'),[]);
 });
 test('picker stages search changes, preserves unlisted models and tuned rows',async()=>{
-  const kept={id:'m1',name:'First',resolutions:[4096],supportsImages:true},manual={id:'local',resolutions:[1536]};
+  const kept={id:'m1',name:'First',resolutions:[4096],supportsImages:true,resolutionEnabled:true},manual={id:'local',resolutions:[1536],resolutionEnabled:false};
   const data={...cfg,connections:[{...cfg.connections[0],models:[kept,manual]}]};
   const app=harness(p=>p.endsWith('models')?{models:['m1','m2','m3']}:data),settings=settingsView(app);settings();await tick();
   const c=connectionOf(settings());let result;const render=app.mount(c.type,{...c.props,editing:true,update:p=>{result=p;}});
@@ -224,7 +292,12 @@ test('picker stages search changes, preserves unlisted models and tuned rows',as
   await click(render,'Fetch models');const m2=()=>nodes(modal(),'li').find(li=>nodes(li,'span').some(span=>span.children[0]==='m2'));
   assert.equal(nodes(m2(),'input')[0].props.checked,false);
   enter(nodes(modal(),'input').find(n=>n.props.type==='search'),'m2');click(render,'Select all');btn(modal().props.footer,'Update list').props.onClick();
-  assert.deepEqual([...result.models].map(m=>m.id),['m1','local','m2']);assert.equal(result.models[0],kept);
+  assert.deepEqual([...result.models].map(m=>m.id),['m1','local','m2']);
+  assert.equal(result.models[0],kept);
+  assert.equal(result.models[1],manual);
+  const fetched=result.models[2];
+  assert.equal(fetched.resolutionEnabled,false);
+  assert.deepEqual([...fetched.resolutions],[1024]);
 });
 test('row supports drag, keyboard order and independent image and resolution capabilities',async()=>{
   const rows=['a','b'].map(id=>({id,name:id,resolutions:[1024,1536]}));const data={...cfg,connections:[{...cfg.connections[0],models:rows}]};

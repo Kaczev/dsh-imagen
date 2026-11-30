@@ -138,77 +138,157 @@ function flatten(canvas, objectInfo) {
   return graph;
 }
 
-function inferBindings(graph, objectInfo) {
+const imageOutputs = new Set(['SaveImage', 'PreviewImage']);
+const positiveInputs = new Set(['positive', 'positive_prompt', 'positive_conditioning']);
+const negativeInputs = new Set(['negative', 'negative_prompt', 'negative_conditioning']);
+const linkedImageIds = (node, info) => Object.entries(node.inputs).flatMap(([key, value]) =>
+  isLink(value) && (info?.input?.required?.[key] ?? info?.input?.optional?.[key])?.[0] === 'IMAGE' ? [value[0]] : []);
+const selectorLiteral = inputs => typeof inputs.aspect_ratio === 'string' && typeof inputs.megapixels === 'number';
+const validDimension = value => Number.isSafeInteger(value) && value > 0;
+const validSeed = value => Number.isSafeInteger(value) && value >= 0;
+
+// Only potential output sinks and resolution selectors need live definitions for raw graphs.
+export function bindingDefinitionTypes(graph) {
   const nodes = Object.entries(graph);
-  const roots = nodes.filter(([, node]) => node.class_type === 'SaveImage' || (objectInfo[node.class_type]?.output_node && Object.hasOwn(node.inputs, 'images')));
-  if (!roots.length) fail('no image output node found');
-  function upstream(ids) {
+  const used = new Set();
+  const types = new Set();
+  for (const [, node] of nodes) {
+    for (const value of Object.values(node.inputs)) if (isLink(value)) used.add(value[0]);
+  }
+  for (const [id, node] of nodes) {
+    if (selectorLiteral(node.inputs)) types.add(node.class_type);
+    if (imageOutputs.has(node.class_type)) continue;
+    if (isLink(node.inputs.images) || (!used.has(id) && Object.values(node.inputs).some(isLink))) {
+      types.add(node.class_type);
+    }
+  }
+  return [...types];
+}
+
+function selectorBindings(key, width, height, info, savedRatio, strict) {
+  if (!info) throw new Error(`node definition is unavailable for #${key}`);
+  const outputs = info.output_name;
+  if (width[1] === height[1] || ((outputs?.length || !strict) &&
+      (!Array.isArray(outputs) || !/^width$/i.test(outputs[width[1]]) || !/^height$/i.test(outputs[height[1]])))) {
+    throw new Error(`unexpected resolution selector outputs on #${key}`);
+  }
+  const spec = info.input?.required?.aspect_ratio ?? info.input?.optional?.aspect_ratio;
+  const labels = Array.isArray(spec?.[0]) ? spec[0] : spec?.[1]?.options;
+  if (!Array.isArray(labels)) throw new Error(`unknown ratio choices for #${key}`);
+  const ratioValues = {};
+  const ratioPrefix = strict ? /^(\d+:\d+)(?:\s|$)/ : /^([1-9]\d*:[1-9]\d*)(?:\s|$)/;
+  for (const label of labels) {
+    const ratio = typeof label === 'string' && ratioPrefix.exec(label)?.[1];
+    if (!ratio || (!strict && !ratio.split(':').every(part => validDimension(Number(part))))) continue;
+    if (Object.hasOwn(ratioValues, ratio)) throw new Error(`ambiguous label for ratio ${ratio}`);
+    ratioValues[ratio] = label;
+  }
+  if (!Object.keys(ratioValues).length) throw new Error(`no identifiable ratio labels on #${key}`);
+  if (!strict && !Object.values(ratioValues).includes(savedRatio)) throw new Error(`unknown saved ratio on #${key}`);
+  return {ratio:`${key}.aspect_ratio`, megapixels:`${key}.megapixels`, ratioValues};
+}
+
+export function inferBindings(graph, objectInfo, {strict = true} = {}) {
+  const nodes = Object.entries(graph);
+  const roots = nodes.flatMap(([id, node]) => {
+    const info = objectInfo[node.class_type];
+    if (strict) return node.class_type === 'SaveImage' || (info?.output_node && Object.hasOwn(node.inputs, 'images')) ? [id] : [];
+    if (imageOutputs.has(node.class_type) && isLink(node.inputs.images)) return [node.inputs.images[0]];
+    return info?.output_node === true ? linkedImageIds(node, info) : [];
+  });
+  if (!roots.length) {
+    if (strict) fail('no image output node found');
+    return {bindings:{}, warnings:['No image output was identified.']};
+  }
+  const warnings = [];
+  function upstream(ids, skip = new Set()) {
     const found = new Set();
     const stack = [...ids];
     while (stack.length) {
       const id = stack.pop();
       if (!found.has(id)) {
         found.add(id);
-        for (const value of Object.values(graph[id].inputs)) if (isLink(value)) stack.push(value[0]);
+        for (const [key, value] of Object.entries(graph[id].inputs)) {
+          if (!skip.has(key) && isLink(value)) stack.push(value[0]);
+        }
       }
     }
     return found;
   }
-  const reachable = upstream(roots.map(([id]) => id));
+  const reachable = upstream(roots);
   const entries = nodes.filter(([id]) => reachable.has(id));
-  const positive = entries.flatMap(([, n]) => isLink(n.inputs.positive) ? [n.inputs.positive[0]] : []);
-  const positivePath = positive.length ? upstream(positive) : reachable;
+  const promptPath = strict ? reachable : upstream(roots, negativeInputs);
+  const positiveKeys = strict ? ['positive'] : positiveInputs;
+  const positive = [];
+  for (const id of promptPath) {
+    for (const key of positiveKeys) {
+      const value = graph[id].inputs[key];
+      if (isLink(value)) positive.push(value[0]);
+    }
+  }
+  const positivePath = positive.length ? upstream(positive, strict ? undefined : negativeInputs) : promptPath;
   const named = [], direct = [], encoded = [], dimensions = [], seeds = [], images = [];
   for (const [id, node] of entries) {
     const {inputs, class_type:type} = node;
-    const title = node._meta.title;
-    if (positivePath.has(id) && !/negative|system|style|trigger|负向|系统|风格/i.test(title)) {
-      const namedNode = /(?:user|positive)[\s_-]*prompt|正向提示词|用户提示词/i.test(title);
+    const title = typeof node._meta?.title === 'string' ? node._meta.title : '';
+    const auxiliary = /negative|system|style|trigger|负向|系统|风格/i.test(strict ? title : `${title} ${type}`);
+    const namedNode = /(?:user|positive)[\s_-]*prompt|正向提示词|用户提示词/i.test(title);
+    if (!auxiliary && (positivePath.has(id) || !strict && promptPath.has(id))) {
       for (const [key, value] of Object.entries(inputs)) {
         if (typeof value !== 'string') continue;
         const slot = `${id}.${key}`;
         if (namedNode && /^(?:prompt|text|value|positive_prompt)$/.test(key)) named.push(slot);
         else if (/^(?:positive_prompt|positive|prompt)$/.test(key)) direct.push(slot);
-        else if (positive.length && /^CLIPTextEncode/.test(type) && key === 'text') encoded.push(slot);
+        else if (positive.length && positivePath.has(id) && /^CLIPTextEncode/.test(type) && key === 'text') encoded.push(slot);
       }
     }
-    if ('width' in inputs && 'height' in inputs) dimensions.push([id, inputs]);
-    if (/sampler|randomnoise/i.test(type) && typeof (inputs.seed ?? inputs.noise_seed) === 'number') seeds.push(`${id}.${'seed' in inputs ? 'seed' : 'noise_seed'}`);
+    if (Object.hasOwn(inputs, 'width') && Object.hasOwn(inputs, 'height')) dimensions.push([id, inputs]);
+    if (/sampler|randomnoise/i.test(type)) {
+      if (strict) {
+        if (typeof (inputs.seed ?? inputs.noise_seed) === 'number') seeds.push(`${id}.${'seed' in inputs ? 'seed' : 'noise_seed'}`);
+      } else {
+        for (const key of ['seed', 'noise_seed']) if (validSeed(inputs[key])) seeds.push(`${id}.${key}`);
+      }
+    }
     if (type === 'LoadImage' && typeof inputs.image === 'string') images.push(`${id}.image`);
   }
-  const prompts = named.length ? named : direct.length ? direct : encoded;
-  if (prompts.length !== 1) fail(`expected one identifiable positive prompt; found ${prompts.length}${prompts.length ? ` (${prompts.join(', ')})` : ''}`);
-  const bindings = { prompt: prompts[0], images };
+  const prompts = strict ? (named.length ? named : direct.length ? direct : encoded) : [...named, ...direct, ...encoded];
+  const bindings = {};
+  if (prompts.length === 1) bindings.prompt = prompts[0];
+  else if (strict) fail(`expected one identifiable positive prompt; found ${prompts.length}${prompts.length ? ` (${prompts.join(', ')})` : ''}`);
+  else warnings.push(prompts.length ? 'Multiple positive prompt inputs were found.' : 'No positive prompt input was identified.');
+  if (strict || images.length) bindings.images = images;
+  else warnings.push('No reference image input was identified.');
   if (seeds.length === 1) bindings.seed = seeds[0];
+  else if (!strict) warnings.push(seeds.length ? 'Multiple seed inputs were found.' : 'No seed input was identified.');
+
   const candidates = new Map();
+  let selectorIssue;
   for (const [id, {width, height}] of dimensions) {
-    if (typeof width === 'number' && typeof height === 'number') {
+    if (strict ? typeof width === 'number' && typeof height === 'number' : validDimension(width) && validDimension(height)) {
       candidates.set(id, {width:`${id}.width`, height:`${id}.height`});
     } else if (isLink(width) && isLink(height) && width[0] === height[0]) {
       const key = width[0], selector = graph[key];
-      if (typeof selector.inputs.aspect_ratio !== 'string' || typeof selector.inputs.megapixels !== 'number') continue;
-      const info = objectInfo[selector.class_type];
-      const outputs = info.output_name || [];
-      if ((outputs.length && (!/^width$/i.test(outputs[width[1]]) || !/^height$/i.test(outputs[height[1]]))) || width[1] === height[1]) fail(`unexpected resolution selector outputs on #${key}`);
-      const spec = info.input.required?.aspect_ratio || info.input.optional?.aspect_ratio;
-      const labels = Array.isArray(spec?.[0]) ? spec[0] : spec?.[1]?.options;
-      if (!Array.isArray(labels)) fail(`unknown ratio choices for #${key}`);
-      const ratioValues = {};
-      for (const label of labels) {
-        const ratio = /^(\d+:\d+)(?:\s|$)/.exec(label)?.[1];
-        if (ratio && Object.hasOwn(ratioValues, ratio)) fail(`ambiguous label for ratio ${ratio}`);
-        if (ratio) ratioValues[ratio] = label;
+      if (!selectorLiteral(selector.inputs)) continue;
+      try {
+        candidates.set(key, selectorBindings(key, width, height, objectInfo[selector.class_type], selector.inputs.aspect_ratio, strict));
+      } catch (error) {
+        if (strict) fail(error.message);
+        selectorIssue = error.message;
       }
-      if (!Object.keys(ratioValues).length) fail(`no identifiable ratio labels on #${key}`);
-      candidates.set(key, {ratio:`${key}.aspect_ratio`, megapixels:`${key}.megapixels`, ratioValues});
     }
   }
-  if (candidates.size > 1) fail('ambiguous resolution controls in the image path');
-  return Object.assign(bindings, ...candidates.values());
+  if (candidates.size > 1) {
+    if (strict) fail('ambiguous resolution controls in the image path');
+    warnings.push('Multiple resolution controls were found on the image path.');
+  } else if (selectorIssue) warnings.push(`Cannot identify resolution controls: ${selectorIssue}.`);
+  else if (candidates.size === 1) Object.assign(bindings, ...candidates.values());
+  else if (!strict) warnings.push('No resolution controls were identified.');
+  return {bindings, warnings};
 }
 
-export function compileCanvas(canvas, objectInfo) {
+export function compileCanvas(canvas, objectInfo, {inspect = false} = {}) {
   if (!Array.isArray(canvas?.nodes) || !objectInfo || typeof objectInfo !== 'object') fail('expected a saved canvas and object_info');
   const graph = flatten(canvas, objectInfo);
-  return { graph, bindings: inferBindings(graph, objectInfo) };
+  return inspect ? {graph} : {graph, bindings:inferBindings(graph, objectInfo).bindings};
 }
