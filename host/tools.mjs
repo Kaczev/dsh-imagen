@@ -17,6 +17,24 @@ const outputTypes = selection => selection.outputTypes ?? ['image'];
 const NO_WORKFLOW = 'No ComfyUI workflow is selected. Select a workflow or activate a draft before generating.';
 const files = animations => animations.map(({file: attachment}) => ({type:'file', attachment}));
 
+function defineWithOptionalStrings(spec, fields) {
+  const tool = defineTool(spec);
+  const optional = fields.filter(field => spec.parameters[field]?.type === 'string' && !spec.parameters[field].required);
+  // Normalize before SDK validation without advertising an extra enum option.
+  const normalize = args => {
+    const empty = optional.filter(field => args?.[field] === '');
+    if (!empty.length) return args;
+    const input = { ...args };
+    for (const field of empty) delete input[field];
+    return input;
+  };
+  return {
+    ...tool,
+    execute: (args, exec) => tool.execute(normalize(args), exec),
+    ...(tool.presentCall && { presentCall: args => tool.presentCall(normalize(args)) }),
+  };
+}
+
 function summary(t) {
   return JSON.stringify({
     task_id:t.task_id, status:t.status,
@@ -167,7 +185,7 @@ export function installTools(ctx,{getSelection,workflowHasActiveTrigger=()=>fals
     const msg=createUserMessage({source:{kind:'imagen-task',form:'notice',task_id:t.task_id,session_id:sid,...(result.images.length && {images:result.images})},content:output.render({},result)});
     if (agent.status==='idle') agent.followup(msg); else agent.inject(msg);
   }
-  const makeTaskTool=admitted=>defineTool({
+  const makeTaskTool=admitted=>defineWithOptionalStrings({
     name:'imagen_task',
     description:'Check an image task, retrieve its output, inspect GIF motion with sampled frames, or request cancellation.',
     parameters:{
@@ -188,8 +206,8 @@ export function installTools(ctx,{getSelection,workflowHasActiveTrigger=()=>fals
       if (!await vision(ctx,agent,signal)) throw Error('GIF frame inspection requires a chat model with image input.');
       const frames=await sampleAnimation(ctx.attachments,t.animations[index-1],signal);
       return {task_id:t.task_id,session_id:sid,status:t.status,images:t.images??[],animations:t.animations,frames,vision:true};
-    }});
-  const makeTool=(s,fields,admitted)=>defineTool({
+    }}, ['action']);
+  const makeTool=(s,fields,admitted)=>defineWithOptionalStrings({
     name:'imagen_generate',description:`Use the selected ${s.kind==='comfy'?'workflow':'model'} to ${generationAction(s)}.`,parameters:fields,output,presentResult,
     presentCall:args=>({card:'generic',title:(args.type ?? outputTypes(s)[0])==='gif'?'Generate GIF':'Generate images',rawInput:args.prompt}),
     async execute(args,exec) {
@@ -242,7 +260,7 @@ export function installTools(ctx,{getSelection,workflowHasActiveTrigger=()=>fals
         detached=true;
         return value(agent,latest);
       } finally {clearTimeout(timer);exec.signal.removeEventListener('abort',abort);}
-    }});
+    }}, ['type', 'aspect_ratio']);
   function clear(agent) {
     const registration = owners.get(agent);
     owners.delete(agent);

@@ -126,7 +126,9 @@ test('explicit discard targets a different library file and does not switch the 
   assert.equal(result.active.workflow_id,saved.id);
   assert.deepEqual(fixture.workflows(),[saved]);
   assert.deepEqual(paths,[other.path]);
-  await assert.rejects(actions.execute('session',selection,{action:'discard',workflow_id:null},controller(),() => true),/ID is required/);
+  for (const workflow_id of [null, '']) {
+    await assert.rejects(actions.execute('session',selection,{action:'discard',workflow_id},controller(),() => true),/ID is required/);
+  }
   await assert.rejects(actions.execute('session',custom(),{action:'discard'},controller(),() => true),/no workflow file/);
   assert.deepEqual(paths,[other.path]);
 });
@@ -165,7 +167,8 @@ test('load accepts only workflow IDs returned by list, not unregistered library 
   });
   const selection = custom();
   const execute = args => actions.execute('session',selection,args,controller(),() => true);
-  assert.deepEqual((await execute({action:'list'})).workflows,[{id:saved.id,name:saved.name}]);
+  assert.deepEqual((await execute({action:'list',workflow_id:'',name:''})).workflows,[{id:saved.id,name:saved.name}]);
+  await assert.rejects(execute({action:'load',workflow_id:''}),/ID is required/);
   await assert.rejects(execute({action:'load',workflow_id:external.id}),/not configured in Imagen/);
   assert.deepEqual(paths,[]);
   assert.equal(actions.resolveSelection('session',selection).noWorkflow,true);

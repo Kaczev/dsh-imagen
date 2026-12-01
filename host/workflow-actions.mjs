@@ -86,6 +86,9 @@ export function createWorkflowActions(state, files = {discoverWorkflows, loadWor
       if (!stillSelected()) throw Error('The ComfyUI selection changed. Try again.');
     };
     assertCurrent();
+    args = { ...args };
+    if (args.workflow_id === '' && args.action !== 'discard') delete args.workflow_id;
+    if (args.name === '') delete args.name;
     const {action, workflow_id:id} = args;
     const allowed = {
       list:[], inspect:['workflow_id'], load:['workflow_id'], discard:['workflow_id'], save:['name'],

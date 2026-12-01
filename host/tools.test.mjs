@@ -453,7 +453,7 @@ test('output and reference capabilities update the skill and the tool together',
   assert.deepEqual(fields().type.enum,['image','gif']);
   assert.equal(fields().type.default,'image');
   assert.equal(fields().type.description,'Output type.');
-  const image = f.run(); await flush();
+  const image = f.run({type:'', aspect_ratio:''}); await flush();
   assert.equal(f.calls.at(-1).args.count,2);
   assert.equal(f.calls.at(-1).args.resolution,1024);
   f.finish(); await image.p;
@@ -499,6 +499,10 @@ test('GIF result attaches the original and labels the vision preview and on-dema
   assert.deepEqual(f.api.getTask(f.agent.id,result.task_id).animations,[animation]);
   const task = f.definitions.get('imagen_task').d;
   const inspect = args => task.execute({task_id:result.task_id,action:'frames',...args},{agent:f.agent,signal:new AbortController().signal});
+  const fetched = await inspect({action:''});
+  assert.equal(fetched.task_id, result.task_id);
+  assert.equal(fetched.frames, undefined);
+  await assert.rejects(inspect({action:'', image_index:1}), /frames operation/);
   await assert.rejects(inspect({image_index:2}),/no completed gif/i);
   const sampled = task.output.render({},await inspect({}));
   assert.deepEqual(sampled.map(block=>block.type),['text','text','image','text','image']);
@@ -530,11 +534,12 @@ test('a text-only background generation still delivers the original GIF attachme
 test('malformed size overrides fail before dispatch and an empty image list is opt-in', async () => {
   const f = fixture(); f.claim(); f.load();
   const execute = args => f.definitions.get('imagen_generate').d.execute({prompt:'test', ...args}, {agent:f.agent, signal:new AbortController().signal});
-  for (const args of [{resolution:0},{resolution:1.5},{resolution:'1024'},{aspect_ratio:''},{aspect_ratio:null},{aspect_ratio:'0:1'},{aspect_ratio:'1:2:3'}]) {
+  for (const args of [{resolution:0},{resolution:1.5},{resolution:'1024'},{aspect_ratio:' '},{aspect_ratio:null},{aspect_ratio:'0:1'},{aspect_ratio:'1:2:3'}]) {
     await assert.rejects(execute(args));
   }
   assert.equal(f.calls.length, 0);
-  const result = execute({images:[]}); await flush();
+  const result = execute({aspect_ratio:'', images:[]}); await flush();
+  assert.equal(f.calls[0].args.aspect_ratio, undefined);
   assert.deepEqual(f.calls[0].args.images, []);
   f.finish(); await result;
 });
