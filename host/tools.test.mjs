@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {registerHooks} from 'node:module';
 import {readFileSync} from 'node:fs';
-import {mkdtemp, readdir, rm} from 'node:fs/promises';
+import {mkdtemp, readFile, readdir, rm, stat, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {prepareWorkflow} from '../providers/generate.mjs';
@@ -22,8 +22,9 @@ const {createConfiguration, CUSTOM_WORKFLOW}=await import('./config.mjs');
 const workflowSkill={name:'imagen-workflow',content:'workflow instructions',resourceBase:{kind:'directory',path:'/skills/imagen-workflow'}};
 const ref={attachmentId:'test',mediaType:'image/png',bytes:8,width:1,height:1};
 const skill={name:'imagen',content:'instructions',resourceBase:{kind:'directory',path:'/skills/imagen'}};
-function fixture({background=false,vision=true,waitMs=1000,workflowHasActiveTrigger,workflowActions,nodeLookup,definition=skill,attachments}={}) {
+function fixture({background=false,vision=true,waitMs=1000,workflowHasActiveTrigger,workflowActions,nodeLookup,definition=skill,attachments,services={}}={}) {
   const definitions=new Map(),registeredSkills=new Map(),events=new Map(),calls=[],notices=[];
+  const started=Promise.withResolvers();
   let complete,fail;
   const s={id:'api',name:'image',supportsImages:true,resolutions:[1024],ratios:['1:1'],resolution:1024,background};
   function scope(registry) {
@@ -42,12 +43,13 @@ function fixture({background=false,vision=true,waitMs=1000,workflowHasActiveTrig
   const agents = new Map([[agent.id, agent]]);
   const selections = new Map([[agent.id, s]]);
   let reminder;
-  const ctx={attachments,systemPrompt:{context(value){reminder=value;return ()=>{reminder=undefined;};}},on(e,f){events.set(e,f);return ()=>events.delete(e);},agents:{get:id=>agents.get(id),list:()=>[...agents.values()]},get:()=>({resolveModelInfo:async()=>({inputModalities:vision?['image']:['text']})})};
-  const api=installTools(ctx,{skills:{imagen:definition,workflow:workflowSkill},workflowActions,nodeLookup,workflowHasActiveTrigger,getSelection:id=>selections.get(id)?.id==='off'?undefined:selections.get(id),waitMs,generate:(selection,args,opts)=>new Promise((res,rej)=>{calls.push({selection,args,opts});complete=res;fail=rej;opts.signal.addEventListener('abort',()=>rej(Error('cancelled')));})});
+  const llm={resolveModelInfo:async()=>({inputModalities:vision?['image']:['text']})};
+  const ctx={attachments,systemPrompt:{context(value){reminder=value;return ()=>{reminder=undefined;};}},on(e,f){events.set(e,f);return ()=>events.delete(e);},agents:{get:id=>agents.get(id),list:()=>[...agents.values()]},get:key=>key==='llm'?llm:services[key]};
+  const api=installTools(ctx,{skills:{imagen:definition,workflow:workflowSkill},workflowActions,nodeLookup,workflowHasActiveTrigger,getSelection:id=>selections.get(id)?.id==='off'?undefined:selections.get(id),waitMs,generate:(selection,args,opts)=>new Promise((res,rej)=>{calls.push({selection,args,opts});complete=res;fail=rej;opts.signal.addEventListener('abort',()=>rej(Error('cancelled')));started.resolve();})});
   function claim(){events.get('agent/inbox/claimed')({agent,message:{source:{kind:'user'}}});}
   function load(value, name='imagen'){events.get('tools/result')({name:'skill',arguments:{name},agent},{isError:false,value:value??{...registeredSkills.get(name)?.d,provider:'runtime'}});}
   function run(args={}){const c=new AbortController();return {c,p:definitions.get('imagen_generate').d.execute({prompt:'test',...args}, {agent,signal:c.signal})};}
-  return {api,s,agent,agents,selections,agentContext,registeredSkills,events,calls,notices,claim,load,definitions,run,reminder:()=>reminder?.text({agent}),finish:(result=[ref,ref])=>complete(result),fail:()=>fail(Error('provider failed'))};
+  return {api,s,agent,agents,selections,agentContext,registeredSkills,events,calls,notices,claim,load,definitions,run,started:started.promise,reminder:()=>reminder?.text({agent}),finish:(result=[ref,ref])=>complete(result),fail:()=>fail(Error('provider failed'))};
 }
 const flush=()=>new Promise(res=>setImmediate(res));
 
@@ -364,6 +366,76 @@ test('menu selection is the advertised default and a single-call override stays 
   assert.equal(f.calls[1].args.resolution, 1024);
   f.finish(); await p;
 });
+
+test('reference images accept paths, conversation IDs and bare hashes in order without chat vision', async t => {
+  const folder = await mkdtemp(path.join(tmpdir(), 'imagen-references-'));
+  t.after(() => rm(folder, {recursive:true, force:true}));
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP1sAAAAASUVORK5CYII=', 'base64');
+  const relative = '参考 image.png';
+  const absolute = path.join(folder, 'extensionless');
+  await Promise.all([writeFile(path.join(folder, relative), png), writeFile(absolute, png), writeFile(path.join(folder, 'bad.png'), 'not an image')]);
+  const reads = [], saved = [];
+  const f = fixture({vision:false, services:{
+    workingDirectory:{get:() => folder},
+    fs:{
+      async resolve(name, {cwd,signal}) {
+        signal.throwIfAborted();
+        const displayPath = path.resolve(cwd ?? folder, name);
+        if (!path.isAbsolute(name)) assert.equal(cwd, folder);
+        return {displayPath};
+      },
+      async stat({displayPath}) {
+        const info = await stat(displayPath).catch(error => {
+          if (error.code !== 'ENOENT') throw error;
+        });
+        return info && {type:info.isFile() ? 'file' : 'directory'};
+      },
+      async readBytes({displayPath}, signal, maxBytes) {
+        reads.push(displayPath);
+        const data = await readFile(displayPath, {signal});
+        assert.ok(maxBytes <= 4096);
+        assert.ok(data.length <= maxBytes);
+        return new Uint8Array(data);
+      },
+    },
+  }, attachments:{
+    imageLimits:{maxImageBytes:4096,maxMessageImageBytes:8192,maxImagesPerMessage:4},
+    async saveImages(inputs) {
+      saved.push(...inputs);
+      return inputs.map(({name,mediaType,data}) => ({...ref,attachmentId:`local:${name}`,name,mediaType,bytes:data.length}));
+    },
+  }});
+  t.after(() => f.api.dispose());
+  const digest = 'b'.repeat(64);
+  const attached = {...ref, attachmentId:`sha256:${digest}`};
+  f.agent.session.deriveMessages = () => [{role:'user',content:[{type:'image',attachment:attached}]}];
+  f.claim(); f.load();
+  const tool = f.definitions.get('imagen_generate').d;
+  const {p} = f.run({images:[relative,attached.attachmentId,absolute,digest,digest.toUpperCase()]});
+  await Promise.race([p, f.started]);
+  assert.deepEqual(f.calls[0].args.images.map(image => image.attachmentId), [
+    `local:${relative}`, attached.attachmentId, 'local:extensionless', attached.attachmentId, attached.attachmentId,
+  ]);
+  assert.deepEqual(reads, [path.join(folder, relative), absolute]);
+  assert.deepEqual(saved.map(({name,mediaType,data}) => [name,mediaType,Buffer.from(data)]), [
+    [relative,'image/png',png], ['extensionless','image/png',png],
+  ]);
+  f.finish();
+  assert.equal((await p).status,'completed');
+  assert.equal((tool.parameters.properties ?? tool.parameters).images.description, 'Reference images in order. Pass local file paths or identify images from this conversation by their full attachment IDs or bare SHA-256 hashes.');
+
+  const detachedId = 'a'.repeat(64);
+  for (const id of [`sha256:${detachedId}`, detachedId]) {
+    await assert.rejects(f.run({images:[id]}).p, /not present in this conversation/);
+  }
+  assert.equal(reads.length, 2);
+  await assert.rejects(f.run({images:['missing.png']}).p, /not found/i);
+  await assert.rejects(f.run({images:[folder]}).p, /not a regular file/i);
+  await assert.rejects(f.run({images:[relative,'bad.png']}).p, /unsupported image format/i);
+  assert.equal(saved.length, 2);
+  assert.equal(f.calls.length, 1);
+});
+
 test('LoRA capability follows the claimed workflow on skill load and refreshes on later claims', async () => {
   let enabled = false;
   const checked = [];

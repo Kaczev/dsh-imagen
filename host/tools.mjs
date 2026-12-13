@@ -2,6 +2,7 @@ import { pixels } from '../providers/generate.mjs';
 import { createComfyNodeLookup } from '../providers/comfy-nodes.mjs';
 import { COMFY_URL } from './config.mjs';
 import { randomUUID } from 'node:crypto';
+import { basename, isAbsolute } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { renderSkillContent } from '@deepseek-ai/dsh-skill';
@@ -89,7 +90,7 @@ function parameters(s, activeTrigger) {
     ...(s.supportsPrompt !== false && {prompt:{type:'string',required:true,description:gif?'Visual content, motion, or changes to make.':'Image to create or changes to make.'}}),
     ...(mixed && {type:{type:'string',enum:outputs,default:'image',description:'Output type.'}}),
     ...(activeTrigger && {lora_trigger_word:{type:'string',description:'Trigger word or phrase for the active LoRA.'}}),
-    ...(s.supportsImages && {images:{type:'array',items:{type:'string'},description:gif?'Still reference image attachment IDs in input order.':'Input attachment IDs in reference order. Omit for generation without reference images.'}}),
+    ...(s.supportsImages && {images:{type:'array',items:{type:'string'},description:'Reference images in order. Pass local file paths or identify images from this conversation by their full attachment IDs or bare SHA-256 hashes.'}}),
     ...(s.resolutionEnabled !== false && s.resolutions?.length && {resolution:{type:'integer',...(!gif && {default:s.resolution}),description:resolutionDescription}}),
     ...(s.aspectRatioEnabled !== false && {aspect_ratio:{type:'string',description:'Width-to-height ratio (W:H).'}}),
     count:{type:'integer',enum:[1,2,3,4],...(!mixed && {default:gif?1:2}),description:mixed?'Number of outputs. Defaults to 2 images or 1 GIF.':gif?'Number of GIFs to return.':'Number of images to return.'},
@@ -115,19 +116,61 @@ function skillFor(base, selection) {
   return {...base, description, content};
 }
 
-function inputs(agent, ids, store) {
-  if (!ids?.length) return [];
+function imageMediaType(data) {
+  const header = Buffer.from(data.buffer, data.byteOffset, Math.min(data.byteLength, 12));
+  const hex = header.subarray(0, 8).toString('hex');
+  if (hex === '89504e470d0a1a0a') return 'image/png';
+  if (hex.startsWith('ffd8ff')) return 'image/jpeg';
+  if (['GIF87a', 'GIF89a'].includes(header.toString('latin1', 0, 6))) return 'image/gif';
+  if (header.toString('latin1', 0, 4) === 'RIFF' && header.toString('latin1', 8) === 'WEBP') return 'image/webp';
+}
+
+async function inputs(ctx, agent, values, store, signal) {
   const available = new Map(), history = agent.session.deriveMessages();
   for (const message of history) {
     const refs = (message.content ?? []).filter(b=>b.type==='image' && b.attachment).map(b=>b.attachment);
     for (const ref of refs) available.set(ref.attachmentId,ref);
   }
   for (const task of store.list(sessionId(agent))) for (const ref of task.images ?? []) available.set(ref.attachmentId,ref);
-  return ids.map(id=>{
-    const ref=available.get(id);
-    if (!ref) throw Error(`Image attachment ${id} is not present in this conversation.`);
-    return ref;
+  const paths = [];
+  const images = values.map((value, index) => {
+    const isDigest = /^[0-9a-f]{64}$/i.test(value);
+    const id = isDigest ? `sha256:${value.toLowerCase()}` : value;
+    const ref = available.get(id);
+    if (ref) return ref;
+    if (isDigest || /^sha256:/i.test(value)) throw Error(`Image attachment ${value} is not present in this conversation.`);
+    if (!value.trim() || /^[a-z][a-z\d+.-]*:\/\//i.test(value) || (process.platform === 'win32' && /^[/\\]{2}/.test(value))) {
+      throw Error('Expected a local image path or a full image attachment ID.');
+    }
+    paths.push({value, index});
   });
+  if (!paths.length) return images;
+
+  const fs = ctx.get('fs');
+  if (!fs?.readBytes) throw Error('Local image paths require a filesystem service.');
+  const attachments = ctx.attachments;
+  const {maxImageBytes, maxMessageImageBytes, maxImagesPerMessage} = attachments.imageLimits;
+  if (paths.length > maxImagesPerMessage) throw Error(`Too many local reference images (limit: ${maxImagesPerMessage}).`);
+  const cwd = ctx.get('workingDirectory')?.get(agent.session) ?? agent.session.header?.cwd;
+  const files = [];
+  let remaining = maxMessageImageBytes;
+  for (const {value} of paths) {
+    signal.throwIfAborted();
+    if (!cwd && !isAbsolute(value)) throw Error('Relative image paths require a conversation working directory.');
+    const target = await fs.resolve(value, {cwd, signal});
+    const info = await fs.stat(target, signal);
+    if (!info) throw Error(`Reference image not found: ${value}`);
+    if (info.type !== 'file') throw Error(`Reference image is not a regular file: ${value}`);
+    const data = await fs.readBytes(target, signal, Math.min(maxImageBytes, remaining));
+    remaining -= data.byteLength;
+    const mediaType = imageMediaType(data);
+    if (!mediaType) throw Error(`Unsupported image format: ${value}. Expected PNG, JPEG, WebP or GIF.`);
+    files.push({data, mediaType, name:basename(target.displayPath)});
+  }
+  signal.throwIfAborted();
+  const refs = await attachments.saveImages(files);
+  for (const [i, {index}] of paths.entries()) images[index] = refs[i];
+  return images;
 }
 
 /** Synchronous getSelection snapshots at human-input claim, before tool admission. */
@@ -207,19 +250,21 @@ export function installTools(ctx,{getSelection,workflowHasActiveTrigger=()=>fals
       const frames=await sampleAnimation(ctx.attachments,t.animations[index-1],signal);
       return {task_id:t.task_id,session_id:sid,status:t.status,images:t.images??[],animations:t.animations,frames,vision:true};
     }}, ['action']);
+  function assertSelection(s, agent, admitted) {
+    if (!admitted(agent)) throw Error('Imagen is disabled in this conversation.');
+    if (!s.custom) return;
+    const current = selectionFor(agent);
+    if (current?.id !== s.id || current.customEpoch !== s.customEpoch || current.workflowFolder !== s.workflowFolder) {
+      throw Error('The ComfyUI selection changed. Try again.');
+    }
+  }
   const makeTool=(s,fields,admitted)=>defineWithOptionalStrings({
     name:'imagen_generate',description:`Use the selected ${s.kind==='comfy'?'workflow':'model'} to ${generationAction(s)}.`,parameters:fields,output,presentResult,
     presentCall:args=>({card:'generic',title:(args.type ?? outputTypes(s)[0])==='gif'?'Generate GIF':'Generate images',rawInput:args.prompt}),
     async execute(args,exec) {
-      if (!admitted(exec.agent)) throw Error('Imagen is disabled in this conversation.');
+      const {agent, signal} = exec;
+      assertSelection(s, agent, admitted);
       if (s.noWorkflow) throw Error(NO_WORKFLOW);
-      const {agent} = exec;
-      if (s.custom) {
-        const current = selectionFor(agent);
-        if (current?.id !== s.id || current.customEpoch !== s.customEpoch || current.workflowFolder !== s.workflowFolder) {
-          throw Error('The ComfyUI selection changed. Try again.');
-        }
-      }
       if ((fields.prompt && (typeof args.prompt !== 'string' || !args.prompt.trim())) || Object.keys(args).some(k=>!Object.hasOwn(fields,k))) throw Error('Unsupported or empty image request.');
       if (Object.hasOwn(args, 'resolution') && (!Number.isSafeInteger(args.resolution) || args.resolution <= 0)) throw Error('Resolution must be a positive integer.');
       if (Object.hasOwn(args, 'aspect_ratio') && (typeof args.aspect_ratio !== 'string' || !/^[1-9]\d*:[1-9]\d*$/.test(args.aspect_ratio))) throw Error('Expected a positive W:H aspect ratio.');
@@ -232,9 +277,14 @@ export function installTools(ctx,{getSelection,workflowHasActiveTrigger=()=>fals
       const gif = type==='gif';
       const resolution = args.resolution ?? (gif || s.kind === 'comfy' && s.aspectRatioEnabled === false ? undefined : s.resolution);
       if (resolution!==undefined || args.aspect_ratio!==undefined) pixels(resolution ?? s.resolution, args.aspect_ratio);
-      exec.signal.throwIfAborted();
+      signal.throwIfAborted();
+      let images = [];
+      if (s.supportsImages && args.images?.length) {
+        images = await inputs(ctx, agent, args.images, store, signal);
+        signal.throwIfAborted();
+        assertSelection(s, agent, admitted);
+      }
       const sid=sessionId(agent), id=randomUUID(), controller=new AbortController();
-      const images=s.supportsImages?inputs(agent,args.images,store):[];
       const spec={prompt:args.prompt,images,count:args.count??(gif?1:2),...(gif && {type}),
         ...(args.aspect_ratio && {aspect_ratio:args.aspect_ratio}), ...(resolution!==undefined && {resolution})};
       if (hasTrigger) spec.lora_trigger_word = args.lora_trigger_word;
