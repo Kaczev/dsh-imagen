@@ -17,6 +17,7 @@ const standins = {
 };
 registerHooks({resolve(spec,ctx,next){try{return next(spec,ctx);}catch(e){if(!(spec in standins))throw e;return {url:`data:text/javascript,${encodeURIComponent(standins[spec])}`,shortCircuit:true};}}});
 const {installTools}=await import('./tools.mjs');
+const {renderSkillContent}=await import('@deepseek-ai/dsh-skill');
 const {createWorkflowActions}=await import('./workflow-actions.mjs');
 const {createConfiguration, CUSTOM_WORKFLOW}=await import('./config.mjs');
 const workflowSkill={name:'imagen-workflow',content:'workflow instructions',resourceBase:{kind:'directory',path:'/skills/imagen-workflow'}};
@@ -44,7 +45,7 @@ function fixture({background=false,vision=true,waitMs=1000,workflowHasActiveTrig
   const selections = new Map([[agent.id, s]]);
   let reminder;
   const llm={resolveModelInfo:async()=>({inputModalities:vision?['image']:['text']})};
-  const ctx={attachments,systemPrompt:{context(value){reminder=value;return ()=>{reminder=undefined;};}},on(e,f){events.set(e,f);return ()=>events.delete(e);},agents:{get:id=>agents.get(id),list:()=>[...agents.values()]},get:key=>key==='llm'?llm:services[key]};
+  const ctx={attachments,bail:services.bail,systemPrompt:{context(value){reminder=value;return ()=>{reminder=undefined;};}},on(e,f){events.set(e,f);return ()=>events.delete(e);},agents:{get:id=>agents.get(id),list:()=>[...agents.values()]},get:key=>key==='llm'?llm:services[key]};
   const api=installTools(ctx,{skills:{imagen:definition,workflow:workflowSkill},workflowActions,nodeLookup,workflowHasActiveTrigger,getSelection:id=>selections.get(id)?.id==='off'?undefined:selections.get(id),waitMs,generate:(selection,args,opts)=>new Promise((res,rej)=>{calls.push({selection,args,opts});complete=res;fail=rej;opts.signal.addEventListener('abort',()=>rej(Error('cancelled')));started.resolve();})});
   function claim(){events.get('agent/inbox/claimed')({agent,message:{source:{kind:'user'}}});}
   function load(value, name='imagen'){events.get('tools/result')({name:'skill',arguments:{name},agent},{isError:false,value:value??{...registeredSkills.get(name)?.d,provider:'runtime'}});}
@@ -52,6 +53,85 @@ function fixture({background=false,vision=true,waitMs=1000,workflowHasActiveTrig
   return {api,s,agent,agents,selections,agentContext,registeredSkills,events,calls,notices,claim,load,definitions,run,started:started.promise,reminder:()=>reminder?.text({agent}),finish:(result=[ref,ref])=>complete(result),fail:()=>fail(Error('provider failed'))};
 }
 const flush=()=>new Promise(res=>setImmediate(res));
+
+function receipt(definition=skill, tool='imagen_task') {
+  const text=renderSkillContent({...definition,provider:'runtime'});
+  return [
+    {seq:1,type:'tool/call',data:{name:'skill',arguments:JSON.stringify({name:definition.name}),callId:'load'}},
+    {seq:2,type:'tool/result',data:{message:{source:{kind:'tool',callId:'load'},toolCallId:'load',isError:false,content:[{type:'text',text}]}}},
+    {seq:3,type:'request/header',data:{header:{tools:[{name:tool}]}}},
+  ];
+}
+function replay(f, history, own=()=>true) {
+  Object.assign(f.agent.session,{readEvents:async()=>history,isOwnSeq:own});
+  return (kind='enter')=>f.events.get('agent/pre-step')({agent:f.agent},()=>({kind,startsRequestSeries:true,messages:[]}));
+}
+test('restore own skill receipt once, preserve next and reject stale agent registrations', async () => {
+  const f=fixture(), step=replay(f,receipt());
+  await step('reject');
+  assert.equal(f.definitions.size,0);
+  const result=await step();
+  assert.deepEqual(result,{kind:'enter',startsRequestSeries:true,messages:[]});
+  assert.deepEqual([...f.definitions.keys()],['imagen_task','imagen_generate']);
+  assert.match(f.registeredSkills.get('imagen').d.description,/^Use to/);
+  f.agent.session.readEvents=async()=>assert.fail('duplicate read');
+  await step();
+  assert.equal(f.calls.length,0);
+  const late=fixture(), pending=Promise.withResolvers(), recover=replay(late,pending.promise);
+  const entering=recover(); await flush();
+  late.events.get('agent/disposed')({agent:late.agent});
+  pending.resolve(receipt()); await entering;
+  assert.equal(late.definitions.size,0);
+});
+test('fork, failed or mismatched receipts, unconfirmed calls, plain text and off never grant access',async()=>{
+  for(const reason of ['fork','failed','id','missing header','text','off']) {
+    const f=fixture(), events=receipt();
+    if(reason==='failed') events[1].data.message.isError=true;
+    if(reason==='id') events[1].data.message.toolCallId='other';
+    if(reason==='missing header') events.pop();
+    if(reason==='text') events.splice(0,3,{seq:1,type:'user/message',data:{source:{kind:'user'},content:events[1].data.message.content}});
+    if(reason==='off'){ f.s.id='off'; f.claim(); }
+    const step=replay(f,events,()=>reason!=='fork');
+    const result=await step();
+    assert.equal(f.definitions.size,0,reason);
+    if(!['failed','id'].includes(reason)) assert.equal(result.messages.length,0,reason);
+  }
+});
+test('old skills get one recovery notice across turns and resumes, then load normally',async()=>{
+  const old=receipt({...skill,content:'old'}), f=fixture(), step=replay(f,old);
+  const {messages:[notice]}=await step();
+  assert.equal(f.definitions.size,0);
+  assert.match(notice.content[0].text,/Load the imagen skill/);
+  assert.deepEqual((await step()).messages,[]);
+  const next=fixture();
+  assert.deepEqual((await replay(next,[...old,{type:'user/message',seq:4,data:notice}])()).messages,[]);
+  next.load(); assert.equal(next.definitions.size,2);
+});
+test('direct workflow invocation restores only workflow tools in ComfyUI',async()=>{
+  const f=fixture({workflowActions:createWorkflowActions({})});
+  f.s.kind='comfy'; f.claim();
+  const [,result,header]=receipt(workflowSkill,'imagen_workflow');
+  const event={seq:1,type:'user/message',data:{source:{kind:'skill-invocation',form:'instructions',name:'imagen-workflow'},content:result.data.message.content}};
+  await replay(f,[event,header])();
+  assert.deepEqual([...f.definitions.keys()],['imagen_workflow','imagen_nodes']);
+});
+test('Focus references resolve once in input order, never as files',async()=>{
+  const another={...ref,attachmentId:'hidden'}, calls=[];
+  const f=fixture({services:{bail:(event,agent)=>{
+    assert.equal(event,'lpipe-focus/image-resolver'); assert.equal(agent,f.agent);
+    return async ids=>{calls.push(ids);return ids.map(id=>id==='I2'?another:undefined);};
+  }}});
+  f.load();
+  const fields=f.definitions.get('imagen_generate').d.parameters;
+  assert.match((fields.properties??fields).images.description,/Focus image IDs/);
+  const {p}=f.run({images:['I2','test','I2']});await f.started;
+  assert.deepEqual(f.calls[0].args.images,[another,ref,another]);
+  assert.deepEqual(calls,[['I2','I2']]);f.finish();await p;
+  await assert.rejects(f.run({images:['I9']}).p,/Unknown Focus image I9/);
+  const independent=fixture();independent.load();
+  await assert.rejects(independent.run({images:['I1']}).p,/Unknown Focus image I1/);
+  assert.equal(independent.calls.length,0);
+});
 
 for (const action of ['load', 'draft']) test(`${action} switches a running session from saved A and updates generation in the same turn`, async () => {
   const graph = label => ({1:{class_type:'Draw', inputs:{prompt:label}}});
@@ -180,10 +260,8 @@ test('custom mode starts empty and the two skills unlock independently', async (
   assert.deepEqual([...f.registeredSkills.keys()].sort(),['imagen','imagen-workflow']);
   assert.equal(f.definitions.has('imagen_workflow'),false);
   const execute=(name,args)=>f.definitions.get(name).d.execute(args,{agent:f.agent,signal:new AbortController().signal});
-  const empty=f.definitions.get('imagen_generate').d.parameters;
-  assert.deepEqual(Object.keys(empty.properties??empty),[]);
-  assert.equal(f.reminder(),'No ComfyUI workflow is currently selected.');
-  await assert.rejects(execute('imagen_generate',{}),/No ComfyUI workflow is selected/);
+  assert.equal(f.definitions.has('imagen_generate'),false);
+  assert.match(f.reminder(),/No ComfyUI workflow is selected/);
   assert.equal(f.api.listTasks(f.agent.id).length,1);
   assert.equal((await execute('imagen_task',{task_id:task.task_id})).status,'completed');
   const graph={1:{class_type:'Draw',inputs:{width:512,height:512}},2:{class_type:'SaveImage',inputs:{images:['1',0]}}};
@@ -193,6 +271,8 @@ test('custom mode starts empty and the two skills unlock independently', async (
   assert.deepEqual(Object.keys(workflow.parameters.properties??workflow.parameters), ['action','workflow_id','name','graph','resolutions']);
   await execute('imagen_workflow',{action:'draft',name:'Draw',graph,resolutions:[768,1024]});
   assert.match(f.reminder(),/unsaved draft/);
+  assert.equal(f.registeredSkills.get('imagen').d.content,'The selected workflow runs without a text prompt.');
+  f.load();
   const generate=f.definitions.get('imagen_generate').d;
   const params=generate.parameters.properties??generate.parameters;
   assert.equal(params.prompt,undefined);
@@ -215,8 +295,8 @@ test('custom mode starts empty and the two skills unlock independently', async (
   await assert.rejects(execute('imagen_generate',{}),/selection changed/);
   await assert.rejects(execute('imagen_workflow',{action:'inspect'}),/selection changed/);
   f.claim();
-  assert.equal(f.reminder(),'No ComfyUI workflow is currently selected.');
-  await assert.rejects(execute('imagen_generate',{}),/No ComfyUI workflow is selected/);
+  assert.match(f.reminder(),/No ComfyUI workflow is selected/);
+  assert.equal(f.definitions.has('imagen_generate'),false);
   f.api.dispose();
 });
 
@@ -422,7 +502,7 @@ test('reference images accept paths, conversation IDs and bare hashes in order w
   ]);
   f.finish();
   assert.equal((await p).status,'completed');
-  assert.equal((tool.parameters.properties ?? tool.parameters).images.description, 'Reference images in order. Pass local file paths or identify images from this conversation by their full attachment IDs or bare SHA-256 hashes.');
+  assert.equal((tool.parameters.properties ?? tool.parameters).images.description, 'Ordered references: local paths, conversation attachment IDs or SHA-256 hashes.');
 
   const detachedId = 'a'.repeat(64);
   for (const id of [`sha256:${detachedId}`, detachedId]) {
@@ -506,12 +586,17 @@ test('output and reference capabilities update the skill and the tool together',
   const current = () => f.registeredSkills.get('imagen').d;
   const generate = () => f.definitions.get('imagen_generate').d;
   const fields = () => generate().parameters.properties ?? generate().parameters;
-  const references = 'Refer to input images in order and say what to use from each.';
+  const references = 'Refer to input images in order and assign each a specific role.';
   const motion = 'Describe what moves, how it moves, and how the motion ends or loops.';
-  assert.equal(current().description,'Use when asked to generate or edit images.');
+  assert.equal(current().description,'Load to generate or edit images, or to restore missing image tools.');
+  assert.match(current().content,/Reuse an existing image/);
+  assert.match(current().content,/rough preview by drawing or compositing/);
+  assert.match(current().content,/underlying structure outward/);
+  assert.match(current().content,/overlay directly on the checked result/);
   assert.ok(current().content.includes(references));
   assert.ok(!current().content.includes(motion));
   f.load();
+  assert.equal(current().description,'Use to generate or edit images.');
   assert.equal(fields().type,undefined);
 
   f.agent.status = 'running';
@@ -519,7 +604,9 @@ test('output and reference capabilities update the skill and the tool together',
   f.api.refreshSelections(f.agent.id);
   assert.equal(fields().type,undefined);
   f.claim();
-  assert.equal(current().description,'Use when asked to generate or edit images or create animated GIFs.');
+  assert.equal(current().description,'Load to generate or edit images or create animated GIFs, or to restore missing image tools.');
+  assert.equal(f.definitions.has('imagen_generate'),false);
+  f.load();
   assert.ok(current().content.includes(motion));
   assert.ok(!current().content.includes('<!--'));
   assert.deepEqual(fields().type.enum,['image','gif']);
@@ -536,7 +623,9 @@ test('output and reference capabilities update the skill and the tool together',
   Object.assign(f.s,{outputTypes:['gif'],supportsImages:false});
   f.agent.status = 'idle';
   f.events.get('agent/status')({agent:f.agent,status:'idle'});
-  assert.equal(current().description,'Use when asked to create animated GIFs.');
+  assert.equal(current().description,'Load to create animated GIFs, or to restore missing image tools.');
+  assert.doesNotMatch(current().content,/preview|overlay|input images/);
+  f.load();
   assert.ok(current().content.includes(motion));
   assert.ok(!current().content.includes(references));
   assert.equal(fields().type,undefined);

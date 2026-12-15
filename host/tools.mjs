@@ -8,6 +8,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools';
 import { renderSkillContent } from '@deepseek-ai/dsh-skill';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import { sampleAnimation } from './animation.mjs';
+import { readActivations } from './activation.mjs';
 import { createTaskStore, findTask, projectTask } from './tasks.mjs';
 
 const terminal = status => ['completed', 'failed', 'cancelled'].includes(status);
@@ -16,6 +17,7 @@ const text = value => ({ type: 'text', text: value });
 const sessionId = agent => agent.session.id;
 const outputTypes = selection => selection.outputTypes ?? ['image'];
 const NO_WORKFLOW = 'No ComfyUI workflow is selected. Select a workflow or activate a draft before generating.';
+const imageResolver = (ctx, agent) => ctx.bail?.('lpipe-focus/image-resolver', agent);
 const files = animations => animations.map(({file: attachment}) => ({type:'file', attachment}));
 
 function defineWithOptionalStrings(spec, fields) {
@@ -79,7 +81,7 @@ async function vision(ctx, agent, signal) {
   catch { return false; }
 }
 
-function parameters(s, activeTrigger) {
+function parameters(s, activeTrigger, shortIds) {
   const outputs = outputTypes(s);
   const gif = outputs.includes('gif');
   const mixed = outputs.length > 1;
@@ -87,10 +89,10 @@ function parameters(s, activeTrigger) {
     ? `Target short edge in pixels. Defaults to ${s.resolution} for images and automatic sizing for GIFs.`
     : gif ? 'Target short edge in pixels. Omit for automatic GIF sizing.' : 'Target short edge in pixels, as a positive integer.';
   return {
-    ...(s.supportsPrompt !== false && {prompt:{type:'string',required:true,description:gif?'Visual content, motion, or changes to make.':'Image to create or changes to make.'}}),
+    ...(s.supportsPrompt !== false && {prompt:{type:'string',required:true,description:'Visual content or changes to make.'}}),
     ...(mixed && {type:{type:'string',enum:outputs,default:'image',description:'Output type.'}}),
     ...(activeTrigger && {lora_trigger_word:{type:'string',description:'Trigger word or phrase for the active LoRA.'}}),
-    ...(s.supportsImages && {images:{type:'array',items:{type:'string'},description:'Reference images in order. Pass local file paths or identify images from this conversation by their full attachment IDs or bare SHA-256 hashes.'}}),
+    ...(s.supportsImages && {images:{type:'array',items:{type:'string'},description:`Ordered references: local paths, ${shortIds ? 'Focus image IDs, ' : ''}conversation attachment IDs or SHA-256 hashes.`}}),
     ...(s.resolutionEnabled !== false && s.resolutions?.length && {resolution:{type:'integer',...(!gif && {default:s.resolution}),description:resolutionDescription}}),
     ...(s.aspectRatioEnabled !== false && {aspect_ratio:{type:'string',description:'Width-to-height ratio (W:H).'}}),
     count:{type:'integer',enum:[1,2,3,4],...(!mixed && {default:gif?1:2}),description:mixed?'Number of outputs. Defaults to 2 images or 1 GIF.':gif?'Number of GIFs to return.':'Number of images to return.'},
@@ -106,13 +108,14 @@ function generationAction(selection) {
 }
 
 function skillFor(base, selection) {
-  const gif = outputTypes(selection).includes('gif');
-  const description = `Use when asked to ${generationAction(selection)}.`;
-  const content = base.content.split('\n').flatMap(line => {
-    if (line.startsWith('<!-- gif -->')) return gif ? [line.slice('<!-- gif -->'.length)] : [];
-    if (line.startsWith('<!-- images -->')) return selection.supportsImages ? [line.slice('<!-- images -->'.length)] : [];
-    return [line];
-  }).join('\n');
+  const action = selection.noWorkflow ? 'access previous image tasks' : generationAction(selection);
+  const description = `Load to ${action}, or to restore missing image tools.`;
+  if (selection.noWorkflow) return {...base, description, content:NO_WORKFLOW};
+  const prompt = selection.supportsPrompt !== false, images = selection.supportsImages;
+  const enabled = {prompt, images, edit:prompt && images, gif:prompt && outputTypes(selection).includes('gif')};
+  const content = !prompt && !images ? 'The selected workflow runs without a text prompt.' : base.content
+    .replace(/^<!-- (prompt|images|edit|gif) -->(.*)$/gm, (_, key, line) => enabled[key] ? line : '')
+    .replace(/\n{3,}/g, '\n\n').trimEnd();
   return {...base, description, content};
 }
 
@@ -133,7 +136,15 @@ async function inputs(ctx, agent, values, store, signal) {
   }
   for (const task of store.list(sessionId(agent))) for (const ref of task.images ?? []) available.set(ref.attachmentId,ref);
   const paths = [];
+  const shortIds = values.filter(value => /^I\d+$/.test(value));
+  const resolved = shortIds.length ? await imageResolver(ctx, agent)?.(shortIds) : undefined;
+  let shortIndex = 0;
   const images = values.map((value, index) => {
+    if (/^I\d+$/.test(value)) {
+      const ref = resolved?.[shortIndex++];
+      if (!ref?.attachmentId) throw Error(`Unknown Focus image ${value} in this conversation. Use a full attachment ID or local path.`);
+      return ref;
+    }
     const isDigest = /^[0-9a-f]{64}$/i.test(value);
     const id = isDigest ? `sha256:${value.toLowerCase()}` : value;
     const ref = available.get(id);
@@ -176,8 +187,9 @@ async function inputs(ctx, agent, values, store, signal) {
 /** Synchronous getSelection snapshots at human-input claim, before tool admission. */
 export function installTools(ctx,{getSelection,workflowHasActiveTrigger=()=>false,workflowActions,nodeLookup=createComfyNodeLookup(),generate,skills,taskStore,getTaskStore,waitMs=180_000}) {
   const store=taskStore ?? getTaskStore?.() ?? createTaskStore();
-  const owners=new Map(), skillOwners=new Map(), active=new Set(), snapshots=new WeakMap(), running=new Map();
-  const workflowOwners=new Map(), workflowEnabled=new Set(), workflowTools=new Map();
+  const owners=new Map(), skillOwners=new Map(), snapshots=new WeakMap(), running=new Map();
+  const workflowOwners=new Map(), workflowTools=new Map();
+  const activations = new WeakMap(), checked = new WeakSet();
   let disposed=false;
   const subscriptions=[];
   const skill=skills.imagen;
@@ -197,7 +209,7 @@ export function installTools(ctx,{getSelection,workflowHasActiveTrigger=()=>fals
     text({agent}) {
       const selection = agent && effectiveSelection(agent, snapshots.get(agent));
       if (selection?.kind !== 'comfy') return '';
-      if (selection.noWorkflow) return 'No ComfyUI workflow is currently selected.';
+      if (selection.noWorkflow) return NO_WORKFLOW;
       if (selection.draft) return 'The active ComfyUI workflow is an unsaved draft.';
       return `The active ComfyUI workflow is ${selection.name.replace(/[<>\r\n]/g, ' ')}.`;
     },
@@ -230,7 +242,7 @@ export function installTools(ctx,{getSelection,workflowHasActiveTrigger=()=>fals
   }
   const makeTaskTool=admitted=>defineWithOptionalStrings({
     name:'imagen_task',
-    description:'Check an image task, retrieve its output, inspect GIF motion with sampled frames, or request cancellation.',
+    description:'Retrieve a task’s status or output, cancel it, or inspect GIF motion through sampled frames.',
     parameters:{
       task_id:{type:'string',required:true,description:'Task ID returned by imagen_generate.'},
       action:{type:'string',enum:['get','cancel','frames'],default:'get',description:'Task operation.'},
@@ -259,12 +271,11 @@ export function installTools(ctx,{getSelection,workflowHasActiveTrigger=()=>fals
     }
   }
   const makeTool=(s,fields,admitted)=>defineWithOptionalStrings({
-    name:'imagen_generate',description:`Use the selected ${s.kind==='comfy'?'workflow':'model'} to ${generationAction(s)}.`,parameters:fields,output,presentResult,
+    name:'imagen_generate',description:'Generate with the selected model or workflow. If the task is still running, wait for its completion notice rather than submitting it again.',parameters:fields,output,presentResult,
     presentCall:args=>({card:'generic',title:(args.type ?? outputTypes(s)[0])==='gif'?'Generate GIF':'Generate images',rawInput:args.prompt}),
     async execute(args,exec) {
       const {agent, signal} = exec;
       assertSelection(s, agent, admitted);
-      if (s.noWorkflow) throw Error(NO_WORKFLOW);
       if ((fields.prompt && (typeof args.prompt !== 'string' || !args.prompt.trim())) || Object.keys(args).some(k=>!Object.hasOwn(fields,k))) throw Error('Unsupported or empty image request.');
       if (Object.hasOwn(args, 'resolution') && (!Number.isSafeInteger(args.resolution) || args.resolution <= 0)) throw Error('Resolution must be a positive integer.');
       if (Object.hasOwn(args, 'aspect_ratio') && (typeof args.aspect_ratio !== 'string' || !/^[1-9]\d*:[1-9]\d*$/.test(args.aspect_ratio))) throw Error('Expected a positive W:H aspect ratio.');
@@ -319,7 +330,7 @@ export function installTools(ctx,{getSelection,workflowHasActiveTrigger=()=>fals
   function register(agent) {
     clear(agent);
     const selection = effectiveSelection(agent, snapshots.get(agent));
-    if (!selection || !active.has(agent)) return;
+    if (!selection || !loaded(agent, skillOwners)) return;
     const registration = { off: [] };
     owners.set(agent, registration);
     const admitted = caller => caller === agent && owners.get(agent) === registration;
@@ -327,13 +338,27 @@ export function installTools(ctx,{getSelection,workflowHasActiveTrigger=()=>fals
     const scope = agent.ctx.tools;
     const activeTrigger = selection.kind === 'comfy' && workflowHasActiveTrigger(selection);
     registration.off.push(scope.register(makeTaskTool(admitted), {when}));
-    const fields = selection.noWorkflow ? {} : parameters(selection, activeTrigger);
+    if (selection.noWorkflow) return;
+    const fields = parameters(selection, activeTrigger, selection.supportsImages && imageResolver(ctx,agent));
     registration.off.push(scope.register(makeTool(selection, fields, admitted), {when}));
   }
-  function unlock(agent) {
-    if (disposed || ctx.agents.get(sessionId(agent)) !== agent || !skillOwners.has(agent)) return;
-    if (!snapshots.has(agent)) capture(agent, selectionFor(agent));
-    if (!active.has(agent)) { active.add(agent); register(agent); }
+  function loaded(agent, registry) {
+    const current = registry.get(agent);
+    const record = activations.get(agent)?.get(current?.definition.name);
+    return !!current && !!record && (record.rendered === current.rendered ||
+      (registry === skillOwners && current.definition.content === NO_WORKFLOW && record.validated === true));
+  }
+  function unlock(agent, registry = skillOwners) {
+    if (disposed || ctx.agents.get(sessionId(agent)) !== agent || !registry.has(agent)) return;
+    const {definition, rendered} = registry.get(agent);
+    const records = activations.get(agent) ?? new Map();
+    records.set(definition.name, {rendered, validated:true});
+    activations.set(agent, records);
+    if (registry === workflowOwners) registerWorkflow(agent, snapshots.get(agent));
+    else {
+      updateGenerationSkill(agent, snapshots.get(agent));
+      register(agent);
+    }
   }
   function registerWorkflow(agent, selection) {
     const available = workflowActions && skills.workflow && selection?.kind === 'comfy';
@@ -342,11 +367,15 @@ export function installTools(ctx,{getSelection,workflowHasActiveTrigger=()=>fals
       workflowTools.delete(agent);
       workflowOwners.get(agent)?.dispose();
       workflowOwners.delete(agent);
-      workflowEnabled.delete(agent);
       return;
     }
-    if (!workflowOwners.has(agent)) workflowOwners.set(agent, registerSkill(agent, skills.workflow));
-    if (!workflowEnabled.has(agent) || workflowTools.has(agent)) return;
+    const enabled = activations.get(agent)?.get(skills.workflow.name)?.rendered === renderSkillContent({...skills.workflow,provider:'runtime'});
+    const description = enabled ? 'Use to inspect, create or manage ComfyUI workflows.' : skills.workflow.description;
+    if (!workflowOwners.has(agent) || workflowOwners.get(agent).definition.description !== description) {
+      workflowOwners.get(agent)?.dispose();
+      workflowOwners.set(agent, registerSkill(agent, {...skills.workflow, description}));
+    }
+    if (!enabled || workflowTools.has(agent)) return;
     const admitted = caller => caller === agent && workflowTools.get(agent) === dispose && snapshots.get(agent)?.kind === 'comfy';
     const selectionIsCurrent = (caller, selected) => {
       const current = selectionFor(agent);
@@ -409,6 +438,14 @@ export function installTools(ctx,{getSelection,workflowHasActiveTrigger=()=>fals
     const registered = skillOwners.get(agent);
     const effective = effectiveSelection(agent, selection);
     const next = effective ? skillFor(skill,effective) : undefined;
+    if (next) {
+      const record = activations.get(agent)?.get(skill.name);
+      const matches = record && record.rendered === renderSkillContent({...next,provider:'runtime'});
+      if (matches) record.validated = true;
+      if (matches || (effective.noWorkflow && record?.validated)) {
+        next.description = effective.noWorkflow ? 'Use to access previous image tasks.' : `Use to ${generationAction(effective)}.`;
+      }
+    }
     if (registered && (!next || registered.definition.content!==next.content || registered.definition.description!==next.description)) {
       registered.dispose();
       skillOwners.delete(agent);
@@ -431,16 +468,51 @@ export function installTools(ctx,{getSelection,workflowHasActiveTrigger=()=>fals
     }
   }
   function unlockWorkflow(agent) {
-    if (disposed || ctx.agents.get(sessionId(agent)) !== agent || !workflowOwners.has(agent)) return;
-    workflowEnabled.add(agent);
-    registerWorkflow(agent, snapshots.get(agent));
+    unlock(agent, workflowOwners);
+  }
+  async function recover({agent, signal}, next) {
+    const decision = await next();
+    if (decision?.kind !== 'enter' || signal?.aborted || !skillOwners.has(agent)) return decision;
+    const {session} = agent;
+    if (!checked.has(agent)) {
+      checked.add(agent);
+      if (session.readEvents && session.isOwnSeq) {
+        try {
+          const events = await session.readEvents();
+          if (disposed || ctx.agents.get(session.id) !== agent || !skillOwners.has(agent) || signal?.aborted) {
+            checked.delete(agent);
+            return decision;
+          }
+          const records = readActivations(events, seq => session.isOwnSeq(seq));
+          for (const [name, record] of activations.get(agent) ?? []) records.set(name, record);
+          activations.set(agent, records);
+          const selection = snapshots.get(agent);
+          updateGenerationSkill(agent, selection);
+          register(agent);
+          registerWorkflow(agent, selection);
+        } catch (error) { ctx.logger?.warn?.('Imagen could not restore session tools', error); }
+      }
+    }
+    const notices = [];
+    for (const registry of [skillOwners, workflowOwners]) {
+      const name = registry.get(agent)?.definition.name;
+      const record = activations.get(agent)?.get(name);
+      if (!record || record.notified || loaded(agent, registry)) continue;
+      if (registry === skillOwners && effectiveSelection(agent, snapshots.get(agent))?.noWorkflow) continue;
+      const label = registry === skillOwners ? 'Image' : 'Workflow';
+      notices.push(createUserMessage({source:{kind:'imagen-recovery', form:'notice', name},
+        content:[text(`${label} tools are not loaded. Load the ${name} skill to restore them when needed.`)]}));
+      record.notified = true;
+    }
+    return notices.length ? {...decision, messages:[...(decision.messages ?? []), ...notices]} : decision;
   }
   function removeAgent(agent) {
     registerWorkflow(agent, undefined);
     clear(agent);
     skillOwners.get(agent)?.dispose();
     skillOwners.delete(agent);
-    active.delete(agent);
+    activations.delete(agent);
+    checked.delete(agent);
     snapshots.delete(agent);
   }
   function refreshSelections(sid) {
@@ -452,7 +524,7 @@ export function installTools(ctx,{getSelection,workflowHasActiveTrigger=()=>fals
     }
     for (const agent of ctx.agents.list()) refresh(agent);
   }
-  subscriptions.push(ctx.on('agent/created',({agent})=>refresh(agent)),ctx.on('agent/inbox/claimed',({agent,message})=>{
+  subscriptions.push(ctx.on('agent/pre-step',recover),ctx.on('agent/created',({agent})=>refresh(agent)),ctx.on('agent/inbox/claimed',({agent,message})=>{
     if (message.source?.kind==='user') refresh(agent, true);
   }),ctx.on('agent/status',({agent,status})=>{
     if (status==='idle') refresh(agent);
@@ -480,7 +552,7 @@ export function installTools(ctx,{getSelection,workflowHasActiveTrigger=()=>fals
       disposed = true;
       for (const off of subscriptions) off();
       removeContext?.();
-      for (const agent of new Set([...skillOwners.keys(), ...workflowOwners.keys(), ...active])) removeAgent(agent);
+      for (const agent of new Set([...skillOwners.keys(), ...workflowOwners.keys()])) removeAgent(agent);
       for (const job of running.values()) job.controller.abort();
     },
   };

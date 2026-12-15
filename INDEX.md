@@ -5,6 +5,7 @@
 - [Configuration](host/config.mjs) manages credentials and session selections.
 - [Host API](host/api.mjs) serves the picker catalog and streams workflow selection updates to the composer.
 - [Tools](host/tools.mjs) controls skill-based access, task ownership and image delivery.
+- [Session activation](host/activation.mjs) checks skill receipts and subsequent tool lists when a session resumes.
 - [GIF handling](host/animation.mjs) validates animations, preserves original files and samples still frames.
 - [Workflow actions](host/workflow-actions.mjs) manage session drafts and saved library entries.
 - [Workflow files](host/workflows.mjs) discover, read, save, and recycle ComfyUI graphs in the configured library.
