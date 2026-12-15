@@ -6,6 +6,7 @@ import {mkdtemp, readFile, readdir, rm, stat, writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {prepareWorkflow} from '../providers/generate.mjs';
+import {recoverTask} from './tasks.mjs';
 
 // Use the actual SDK when installed. Isolate host callbacks in a source-only checkout.
 const standins = {
@@ -115,18 +116,21 @@ test('direct workflow invocation restores only workflow tools in ComfyUI',async(
   await replay(f,[event,header])();
   assert.deepEqual([...f.definitions.keys()],['imagen_workflow','imagen_nodes']);
 });
-test('Focus references resolve once in input order, never as files',async()=>{
-  const another={...ref,attachmentId:'hidden'}, calls=[];
-  const f=fixture({services:{bail:(event,agent)=>{
-    assert.equal(event,'lpipe-focus/image-resolver'); assert.equal(agent,f.agent);
-    return async ids=>{calls.push(ids);return ids.map(id=>id==='I2'?another:undefined);};
-  }}});
+test('folded images and old Focus labels resolve in order with no plugin bridge or file access',async()=>{
+  const another={...ref,attachmentId:`sha256:${'a'.repeat(64)}`};
+  const f=fixture({services:{bail:()=>assert.fail('unexpected plugin dependency')}});
+  f.agent.session.readEvents=async()=>[
+    {type:'user/message',data:{content:[{type:'image',attachment:ref}]}},
+    {type:'tool/result',data:{message:{id:'pic',content:[{type:'image',attachment:another}]}}},
+    {type:'user/message',data:{source:{kind:'dsh-lpipe-focus',layer:'image-ids',form:'notice',messageIds:['pic']},
+      content:[{type:'text',text:'<system-reminder>Image IDs in message order: I2</system-reminder>'}]}},
+  ];
   f.load();
   const fields=f.definitions.get('imagen_generate').d.parameters;
-  assert.match((fields.properties??fields).images.description,/Focus image IDs/);
-  const {p}=f.run({images:['I2','test','I2']});await f.started;
+  assert.doesNotMatch((fields.properties??fields).images.description,/Focus/);
+  const {p}=f.run({images:['I2','test','SHA256:AAAAAAAA']});await Promise.race([p,f.started]);
   assert.deepEqual(f.calls[0].args.images,[another,ref,another]);
-  assert.deepEqual(calls,[['I2','I2']]);f.finish();await p;
+  f.finish();await p;
   await assert.rejects(f.run({images:['I9']}).p,/Unknown Focus image I9/);
   const independent=fixture();independent.load();
   await assert.rejects(independent.run({images:['I1']}).p,/Unknown Focus image I1/);
@@ -502,10 +506,10 @@ test('reference images accept paths, conversation IDs and bare hashes in order w
   ]);
   f.finish();
   assert.equal((await p).status,'completed');
-  assert.equal((tool.parameters.properties ?? tool.parameters).images.description, 'Ordered references: local paths, conversation attachment IDs or SHA-256 hashes.');
+  assert.equal((tool.parameters.properties ?? tool.parameters).images.description, 'Ordered reference images by local path, attachment ID or unique SHA-256 prefix (8+ hex digits).');
 
   const detachedId = 'a'.repeat(64);
-  for (const id of [`sha256:${detachedId}`, detachedId]) {
+  for (const id of [`sha256:${detachedId}`, detachedId, detachedId.slice(0,8)]) {
     await assert.rejects(f.run({images:[id]}).p, /not present in this conversation/);
   }
   assert.equal(reads.length, 2);
@@ -641,6 +645,62 @@ test('output and reference capabilities update the skill and the tool together',
 const gifBytes = Buffer.from('R0lGODlhAQABAIAAAExpcf8AACH/C05FVFNDQVBFMi4wAwEAAAAh+QQFCgAAACwAAAAAAQABAAACAkwBACH5BAUeAAAALAAAAAABAAEAgExpcQAA/wICTAEAOw==','base64');
 const animation = {file:{attachmentId:'sha256:gif',name:'imagen-1.gif',bytes:gifBytes.length},frameCount:2,durationMs:400};
 
+test('compact receipts recover the exact image and original GIF on resume and resolve with a fresh tool', async () => {
+  const cover={...ref,attachmentId:`sha256:${'123456789b'.padEnd(64,'0')}`};
+  const similar={...ref,attachmentId:`sha256:${'123456789a'.padEnd(64,'0')}`};
+  for (const vision of [true,false]) for (const background of [true,false]) for (const gif of [true,false]) {
+    const f=fixture({vision,background});
+    const events=[{seq:1,type:'user/message',data:{role:'user',content:[{type:'image',attachment:similar}]}}];
+    f.agent.session.readEvents=async()=>events;
+    if(gif) f.s.outputTypes=['gif'];
+    f.claim(); f.load();
+    const {p}=f.run(); await f.started;
+    f.finish({images:[cover],...(gif && {animations:[animation]})});
+    const result=await p;
+    await flush();
+    const {output}=f.definitions.get('imagen_generate').d;
+    let content;
+    if(background) {
+      const [notice]=f.notices;
+      content=notice.content;
+      events.push({seq:2,type:'user/message',data:{role:'user',...notice}});
+    } else {
+      content=output.render({},result);
+      events.push({seq:2,type:'tool/call',data:{name:'imagen_generate',turn:1,step:1,callId:'call'}},
+        {seq:3,type:'tool/result',sourceEventSeqs:[2],data:{turn:1,step:1,meta:output.presentationMeta({},result),
+          message:{role:'tool',source:{kind:'tool',callId:'call'},toolCallId:'call',content}}});
+    }
+    assert.equal(content.filter(b=>b.type==='image').length,vision?1:0);
+    assert.doesNotMatch(content[0].text,/sha256:/);
+    assert.deepEqual(JSON.parse(content[0].text).images,vision?undefined:['123456789b']);
+    const restored=recoverTask(events,result.task_id,'session');
+    assert.deepEqual(restored.images,[cover]);
+    assert.deepEqual(restored.animations,gif?[animation]:undefined);
+    const resumed=fixture();
+    resumed.agent.session.readEvents=async()=>events;
+    resumed.load();
+    await assert.rejects(resumed.run({images:['12345678']}).p,/Ambiguous/);
+    const next=resumed.run({images:['123456789b']});
+    await Promise.race([next.p,resumed.started]);
+    assert.deepEqual(resumed.calls[0].args.images,[cover]);
+    resumed.finish(); await next.p;
+    resumed.api.dispose(); f.api.dispose();
+  }
+});
+
+test('a history read failure still delivers text-only background output with a full ID', async () => {
+  const f=fixture({vision:false,background:true});
+  f.claim(); f.load();
+  const saved={...ref,attachmentId:`sha256:${'b'.repeat(64)}`};
+  f.agent.session.readEvents=async()=>{throw Error('history unavailable');};
+  const {p}=f.run(); await p;
+  f.finish([saved]); await flush();
+  assert.equal(f.notices.length,1);
+  assert.deepEqual(JSON.parse(f.notices[0].content[0].text).images,[saved.attachmentId]);
+  assert.deepEqual(f.notices[0].source.images,[saved]);
+  f.api.dispose();
+});
+
 test('GIF result attaches the original and labels the vision preview and on-demand samples', async () => {
   const f = fixture({attachments:{
     async *readFileStream(file) { assert.deepEqual(file,animation.file); yield gifBytes; },
@@ -654,6 +714,7 @@ test('GIF result attaches the original and labels the vision preview and on-dema
   const output = f.definitions.get('imagen_generate').d.output;
   const content = output.render({},result);
   assert.equal(JSON.parse(content[0].text).output_type,'gif');
+  assert.doesNotMatch(content[0].text,/attachmentId|sha256:|"images"/);
   assert.deepEqual(content.map(block=>block.type),['text','file','text','image']);
   assert.deepEqual(content[1].attachment,animation.file);
   assert.match(content[2].text,/first frame/);
@@ -666,6 +727,7 @@ test('GIF result attaches the original and labels the vision preview and on-dema
   await assert.rejects(inspect({action:'', image_index:1}), /frames operation/);
   await assert.rejects(inspect({image_index:2}),/no completed gif/i);
   const sampled = task.output.render({},await inspect({}));
+  assert.doesNotMatch(sampled[0].text,/sample-|attachment_id|sha256:|"images"/);
   assert.deepEqual(sampled.map(block=>block.type),['text','text','image','text','image']);
   assert.match(sampled[1].text,/0 ms/);
   assert.match(sampled[3].text,/100 ms/);

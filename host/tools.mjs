@@ -10,6 +10,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import { sampleAnimation } from './animation.mjs';
 import { readActivations } from './activation.mjs';
 import { createTaskStore, findTask, projectTask } from './tasks.mjs';
+import { imageReferences } from './references.mjs';
 
 const terminal = status => ['completed', 'failed', 'cancelled'].includes(status);
 const blocks = refs => refs.map(attachment => ({ type: 'image', attachment }));
@@ -17,7 +18,6 @@ const text = value => ({ type: 'text', text: value });
 const sessionId = agent => agent.session.id;
 const outputTypes = selection => selection.outputTypes ?? ['image'];
 const NO_WORKFLOW = 'No ComfyUI workflow is selected. Select a workflow or activate a draft before generating.';
-const imageResolver = (ctx, agent) => ctx.bail?.('lpipe-focus/image-resolver', agent);
 const files = animations => animations.map(({file: attachment}) => ({type:'file', attachment}));
 
 function defineWithOptionalStrings(spec, fields) {
@@ -43,9 +43,8 @@ function summary(t) {
     task_id:t.task_id, status:t.status,
     ...(t.output_type && {output_type:t.output_type}),
     ...(t.error && {error:t.error}),
-    ...(t.images.length && {images:t.images.map(r=>r.attachmentId)}),
-    ...(t.animations?.length && {session_id:t.session_id, animations:t.animations, images_are:'first_frames'}),
-    ...(t.frames && {frames:t.frames.map(({attachment, frameIndex, timeMs})=>({attachment_id:attachment.attachmentId, frame_index:frameIndex, time_ms:timeMs}))}),
+    ...(t.imageIds && {images:t.imageIds}),
+    ...(t.frames ? {frames:t.frames.length} : t.animations?.length && {images_are:'first_frames'}),
   });
 }
 const output = {
@@ -63,8 +62,8 @@ const output = {
     if (t.vision) content.push(...blocks(t.images));
     return content;
   },
-  presentationMeta: (_, t) => ({task_id:t.task_id,status:t.status,images:t.images,
-    ...(t.animations?.length && {session_id:t.session_id, animations:t.animations}), ...(t.frames && {frames:t.frames})}),
+  presentationMeta: (_, t) => ({task_id:t.task_id,status:t.status,session_id:t.session_id,images:t.images,
+    ...(t.animations?.length && {animations:t.animations}), ...(t.frames && {frames:t.frames})}),
 };
 function presentResult(_, result) {
   if (result.isError) return;
@@ -81,7 +80,7 @@ async function vision(ctx, agent, signal) {
   catch { return false; }
 }
 
-function parameters(s, activeTrigger, shortIds) {
+function parameters(s, activeTrigger) {
   const outputs = outputTypes(s);
   const gif = outputs.includes('gif');
   const mixed = outputs.length > 1;
@@ -92,7 +91,7 @@ function parameters(s, activeTrigger, shortIds) {
     ...(s.supportsPrompt !== false && {prompt:{type:'string',required:true,description:'Visual content or changes to make.'}}),
     ...(mixed && {type:{type:'string',enum:outputs,default:'image',description:'Output type.'}}),
     ...(activeTrigger && {lora_trigger_word:{type:'string',description:'Trigger word or phrase for the active LoRA.'}}),
-    ...(s.supportsImages && {images:{type:'array',items:{type:'string'},description:`Ordered references: local paths, ${shortIds ? 'Focus image IDs, ' : ''}conversation attachment IDs or SHA-256 hashes.`}}),
+    ...(s.supportsImages && {images:{type:'array',items:{type:'string'},description:'Ordered reference images by local path, attachment ID or unique SHA-256 prefix (8+ hex digits).'}}),
     ...(s.resolutionEnabled !== false && s.resolutions?.length && {resolution:{type:'integer',...(!gif && {default:s.resolution}),description:resolutionDescription}}),
     ...(s.aspectRatioEnabled !== false && {aspect_ratio:{type:'string',description:'Width-to-height ratio (W:H).'}}),
     count:{type:'integer',enum:[1,2,3,4],...(!mixed && {default:gif?1:2}),description:mixed?'Number of outputs. Defaults to 2 images or 1 GIF.':gif?'Number of GIFs to return.':'Number of images to return.'},
@@ -129,29 +128,14 @@ function imageMediaType(data) {
 }
 
 async function inputs(ctx, agent, values, store, signal) {
-  const available = new Map(), history = agent.session.deriveMessages();
-  for (const message of history) {
-    const refs = (message.content ?? []).filter(b=>b.type==='image' && b.attachment).map(b=>b.attachment);
-    for (const ref of refs) available.set(ref.attachmentId,ref);
-  }
-  for (const task of store.list(sessionId(agent))) for (const ref of task.images ?? []) available.set(ref.attachmentId,ref);
+  const {resolve} = await imageReferences(agent.session, store.list(sessionId(agent)));
+  signal.throwIfAborted();
   const paths = [];
-  const shortIds = values.filter(value => /^I\d+$/.test(value));
-  const resolved = shortIds.length ? await imageResolver(ctx, agent)?.(shortIds) : undefined;
-  let shortIndex = 0;
   const images = values.map((value, index) => {
-    if (/^I\d+$/.test(value)) {
-      const ref = resolved?.[shortIndex++];
-      if (!ref?.attachmentId) throw Error(`Unknown Focus image ${value} in this conversation. Use a full attachment ID or local path.`);
-      return ref;
-    }
-    const isDigest = /^[0-9a-f]{64}$/i.test(value);
-    const id = isDigest ? `sha256:${value.toLowerCase()}` : value;
-    const ref = available.get(id);
+    const ref = resolve(value);
     if (ref) return ref;
-    if (isDigest || /^sha256:/i.test(value)) throw Error(`Image attachment ${value} is not present in this conversation.`);
     if (!value.trim() || /^[a-z][a-z\d+.-]*:\/\//i.test(value) || (process.platform === 'win32' && /^[/\\]{2}/.test(value))) {
-      throw Error('Expected a local image path or a full image attachment ID.');
+      throw Error('Expected a local image path, attachment ID or unique SHA-256 prefix.');
     }
     paths.push({value, index});
   });
@@ -224,12 +208,25 @@ export function installTools(ctx,{getSelection,workflowHasActiveTrigger=()=>fals
     return getTask(sid,id);
   };
   async function value(agent,t,signal) {
+    const images=t.images??[], visible=images.length ? await vision(ctx,agent,signal) : false;
+    let imageIds;
+    if (images.length && !visible) {
+      try {
+        const {shorten}=await imageReferences(agent.session, [...store.list(sessionId(agent)), t]);
+        imageIds=images.map(ref=>shorten(ref.attachmentId));
+      } catch (error) {
+        // A read failure must not swallow a completed background notification.
+        signal?.throwIfAborted();
+        ctx.logger?.warn?.('Imagen could not shorten image references',error);
+        imageIds=images.map(ref=>ref.attachmentId);
+      }
+    }
     return {
-      task_id:t.task_id,status:t.status,images:t.images??[],
-      ...(t.animations?.length && {session_id:sessionId(agent), animations:t.animations}),
+      task_id:t.task_id,status:t.status,session_id:sessionId(agent),images,
+      ...(t.animations?.length && {animations:t.animations}),
       ...(t.output_type && {output_type:t.output_type}),
       ...(t.error && {error:t.error}),
-      vision:t.images?.length ? await vision(ctx,agent,signal):false,
+      vision:visible,...(imageIds && {imageIds}),
     };
   }
   async function notify(agent,t) {
@@ -237,7 +234,8 @@ export function installTools(ctx,{getSelection,workflowHasActiveTrigger=()=>fals
     if (ctx.agents.get(sid)!==agent) return;
     const result=await value(agent,t);
     if (ctx.agents.get(sid)!==agent) return;
-    const msg=createUserMessage({source:{kind:'imagen-task',form:'notice',task_id:t.task_id,session_id:sid,...(result.images.length && {images:result.images})},content:output.render({},result)});
+    const msg=createUserMessage({source:{kind:'imagen-task',form:'notice',task_id:t.task_id,session_id:sid,
+      ...(result.images.length && {images:result.images}), ...(result.animations && {animations:result.animations})},content:output.render({},result)});
     if (agent.status==='idle') agent.followup(msg); else agent.inject(msg);
   }
   const makeTaskTool=admitted=>defineWithOptionalStrings({
@@ -339,7 +337,7 @@ export function installTools(ctx,{getSelection,workflowHasActiveTrigger=()=>fals
     const activeTrigger = selection.kind === 'comfy' && workflowHasActiveTrigger(selection);
     registration.off.push(scope.register(makeTaskTool(admitted), {when}));
     if (selection.noWorkflow) return;
-    const fields = parameters(selection, activeTrigger, selection.supportsImages && imageResolver(ctx,agent));
+    const fields = parameters(selection, activeTrigger);
     registration.off.push(scope.register(makeTool(selection, fields, admitted), {when}));
   }
   function loaded(agent, registry) {

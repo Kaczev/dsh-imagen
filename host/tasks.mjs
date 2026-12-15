@@ -79,15 +79,19 @@ function imageRef(value) {
 
 function recoverImages(refs, summary, content) {
   const blocks = attachmentBlocks(content, 'image');
-  const ids = summary.images;
-  // Tool metadata and newer Imagen notice sources carry full refs even on text-only
-  // models. Legacy records must resolve their stated IDs to actual image blocks.
+  // Vision receipts carry the ordered IDs in their blocks. Text-only receipts
+  // carry abbreviations whose full identities are pinned by the original refs.
+  const ids = summary.images === undefined && blocks.size
+    ? content.filter(block => block?.type === 'image').map(block => block.attachment?.attachmentId)
+    : summary.images;
   if (ids !== undefined && (!Array.isArray(ids) || !ids.every(nonempty))) return [];
   if (refs !== undefined && (!Array.isArray(refs) || (ids && ids.length !== refs.length))) return [];
   const images = [];
   for (const [index, value] of (refs ?? ids ?? []).entries()) {
     const ref = imageRef(refs ? value : blocks.get(value));
-    if (!ref || (ids && ref.attachmentId !== ids[index])) return [];
+    if (!ref) return [];
+    if (ids && ref.attachmentId !== ids[index] && !(/^[a-f0-9]{8,64}$/i.test(ids[index])
+      && /^sha256:[a-f0-9]{64}$/.test(ref.attachmentId) && ref.attachmentId.startsWith(`sha256:${ids[index].toLowerCase()}`))) return [];
     const block = blocks.get(ref.attachmentId);
     if (blocks.has(ref.attachmentId) && (!imageRef(block) || ['mediaType', 'bytes', 'width', 'height'].some(key => block[key] !== ref[key]))) return [];
     images.push(ref);
@@ -109,14 +113,14 @@ function recoverAnimations(recorded, content) {
   });
 }
 
-/** Recover completed output from the original result of a known tool call or an Imagen notice. */
-export function recoverTask(events, taskId, sessionId) {
-  const calls = new Map();
-  let task;
+/** Validate original publications in one pass, including text-only results. */
+export function recoverTasks(events, sessionId, requestedId) {
+  const calls = new Map(), tasks = new Map();
   for (const { type, data, time, seq, surfaceOp, sourceEventSeqs } of events) {
     let message, meta, noticeSource;
     if (type === 'tool/call') {
-      calls.set(data.callId, { ...data, seq });
+      if (IMAGEN_TOOLS.has(data.name)) calls.set(data.callId, { turn:data.turn, step:data.step, seq });
+      else calls.delete(data.callId);
       continue;
     }
     // A surface rewrite can change content blocks; use the original publication.
@@ -126,12 +130,13 @@ export function recoverTask(events, taskId, sessionId) {
       const callId = message?.source?.callId;
       const call = calls.get(callId);
       if (data.error || message?.isError || message?.role !== 'tool' || message.source?.kind !== 'tool' || !nonempty(callId) || message.toolCallId !== callId) continue;
-      if (!call || !IMAGEN_TOOLS.has(call.name) || data.turn !== call.turn || data.step !== call.step || (sourceEventSeqs && !sourceEventSeqs.includes(call.seq))) continue;
+      if (!call || data.turn !== call.turn || data.step !== call.step || (sourceEventSeqs && !sourceEventSeqs.includes(call.seq))) continue;
+      calls.delete(callId);
       if (isRecord(data.meta)) meta = data.meta;
     } else if (type === 'user/message') {
       message = data;
       const source = message.source;
-      if (message.role !== 'user' || source?.kind !== 'imagen-task' || source.form !== 'notice' || source.task_id !== taskId) continue;
+      if (message.role !== 'user' || source?.kind !== 'imagen-task' || source.form !== 'notice' || !nonempty(source.task_id)) continue;
       if (sessionId !== undefined && source.session_id !== undefined && source.session_id !== sessionId) continue;
       noticeSource = source;
     } else continue;
@@ -139,11 +144,15 @@ export function recoverTask(events, taskId, sessionId) {
     const content = message.content ?? [];
     const summary = readSummary(content);
     const recorded = { ...summary, ...meta };
-    // Ownerless legacy notices can recover block-backed images only. Modern
-    // notice refs must have an owner and match the notice's ordered summary IDs.
+    const taskId = recorded.task_id;
+    if (!nonempty(taskId) || (requestedId !== undefined && taskId !== requestedId) || (noticeSource && noticeSource.task_id !== taskId)) continue;
+    // Ownerless legacy notices can recover block-backed images only.
     let imageRefs = meta?.images;
-    if (nonempty(noticeSource?.session_id) && Array.isArray(summary.images)) imageRefs = noticeSource.images;
-    if (recorded.task_id !== taskId || recorded.status !== 'completed') continue;
+    if (nonempty(noticeSource?.session_id)) {
+      if (Array.isArray(summary.images) || content.some(block => block?.type === 'image')) imageRefs = noticeSource.images;
+      if (noticeSource.animations) recorded.animations = noticeSource.animations;
+    }
+    if (recorded.status !== 'completed') continue;
     if (summary.task_id !== undefined && summary.task_id !== taskId) continue;
     if (summary.status !== undefined && summary.status !== 'completed') continue;
     if (sessionId !== undefined && [summary.session_id, meta?.session_id].some(owner => owner !== undefined && owner !== sessionId)) continue;
@@ -159,11 +168,17 @@ export function recoverTask(events, taskId, sessionId) {
       // filtered subset of files. Validated raw GIFs remain available.
       if (animations.length !== recorded.animations.length || images.length !== animations.length) images = [];
     } else if (!images.length) continue;
+    const task = tasks.get(taskId);
     const existingAnimations = task?.animations?.length ?? 0;
     if (task && (animations.length < existingAnimations || (animations.length === existingAnimations && images.length <= task.images.length))) continue;
-    task = { task_id: taskId, status: 'completed', created_at: task?.created_at ?? time, updated_at: time, images,
-      ...(animations.length && { animations }) };
+    tasks.set(taskId, { task_id: taskId, status: 'completed', created_at: task?.created_at ?? time, updated_at: time, images,
+      ...(animations.length && { animations }) });
   }
+  return tasks;
+}
+
+export function recoverTask(events, taskId, sessionId) {
+  const task = recoverTasks(events, sessionId, taskId).get(taskId);
   return task && cloneTask(task);
 }
 

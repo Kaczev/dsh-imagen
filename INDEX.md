@@ -5,6 +5,8 @@
 - [Configuration](host/config.mjs) manages credentials and session selections.
 - [Host API](host/api.mjs) serves the picker catalog and streams workflow selection updates to the composer.
 - [Tools](host/tools.mjs) controls skill-based access, task ownership and image delivery.
+- [Image references](host/references.mjs) resolves attachment IDs, SHA-256 prefixes and previously issued Focus labels from the conversation history. [Tests](host/references.test.mjs) cover collisions and folded images.
+- [Tasks](host/tasks.mjs) validates completed tool results and background notices when restoring images and GIFs. [Tool tests](host/tools.test.mjs) cover delivery and reuse.
 - [Session activation](host/activation.mjs) checks skill receipts and subsequent tool lists when a session resumes.
 - [GIF handling](host/animation.mjs) validates animations, preserves original files and samples still frames.
 - [Workflow actions](host/workflow-actions.mjs) manage session drafts and saved library entries.
