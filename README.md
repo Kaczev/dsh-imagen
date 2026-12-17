@@ -4,7 +4,7 @@ Imagen（`@kaczev/dsh-imagen`）是 DeepSeek Harness 的图像生成插件。它
 
 ## 安装
 
-需要 DeepSeek Harness `0.2.2-rc.5` 或更新的兼容 `0.2.x` 版本。在 DSH 插件管理器里用包名 `@kaczev/dsh-imagen` 安装 Imagen。使用本地构建时，可在源码目录运行 `npm run build` 和 `npm pack`，再用生成的 `.tgz` 的绝对路径安装。
+Imagen 要求 DeepSeek Harness `>=0.2.2-rc.5`。在 DSH 插件管理器里用包名 `@kaczev/dsh-imagen` 安装 Imagen。使用本地构建时，可在源码目录运行 `npm run build` 和 `npm pack`，再用生成的 `.tgz` 的绝对路径安装。
 
 ## 配置模型或工作流
 
