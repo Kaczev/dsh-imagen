@@ -19,7 +19,7 @@ function skill(name) {
   return { name, description, content, path, source: 'runtime', resourceBase: { kind: 'directory', path: fileURLToPath(directory) } };
 }
 
-export function apply(ctx, rawConfig) {
+export async function apply(ctx, rawConfig) {
   const config = validateConfig(rawConfig.get());
   const imagen = skill('imagen');
   let removeKrea;
@@ -41,4 +41,5 @@ export function apply(ctx, rawConfig) {
   });
   api.attachTools(tools);
   ctx.effect(() => () => { tools?.dispose?.(); api.dispose(); removeKrea?.(); });
+  await tools.ready;
 }

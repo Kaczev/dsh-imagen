@@ -173,7 +173,7 @@ export function installTools(ctx,{getSelection,workflowHasActiveTrigger=()=>fals
   const store=taskStore ?? getTaskStore?.() ?? createTaskStore();
   const owners=new Map(), skillOwners=new Map(), snapshots=new WeakMap(), running=new Map();
   const workflowOwners=new Map(), workflowTools=new Map();
-  const activations = new WeakMap(), checked = new WeakSet();
+  const activations = new WeakMap(), restorations = new WeakMap();
   let disposed=false;
   const subscriptions=[];
   const skill=skills.imagen;
@@ -468,29 +468,40 @@ export function installTools(ctx,{getSelection,workflowHasActiveTrigger=()=>fals
   function unlockWorkflow(agent) {
     unlock(agent, workflowOwners);
   }
+  async function restoreHistory(agent, signal) {
+    const {session} = agent;
+    try {
+      const events = await session.readEvents();
+      if (disposed || ctx.agents.get(session.id) !== agent || !skillOwners.has(agent) || signal?.aborted) {
+        restorations.delete(agent);
+        return;
+      }
+      const records = readActivations(events, seq => session.isOwnSeq(seq));
+      if (!records.size) return;
+      for (const [name, record] of activations.get(agent) ?? []) records.set(name, record);
+      activations.set(agent, records);
+      const selection = snapshots.get(agent);
+      updateGenerationSkill(agent, selection);
+      register(agent);
+      registerWorkflow(agent, selection);
+    } catch (error) { ctx.logger?.warn?.('Imagen could not restore session tools', error); }
+  }
+  function restoreOnce(agent, signal) {
+    if (!skillOwners.has(agent) || signal?.aborted || !agent.session.readEvents || !agent.session.isOwnSeq) return;
+    if (!restorations.has(agent)) restorations.set(agent, restoreHistory(agent, signal));
+    return restorations.get(agent);
+  }
+  // AgentLoop awaits agent/created, but captures the tool list before agent/pre-step.
+  function initialize({agent, signal}) {
+    refresh(agent);
+    return restoreOnce(agent, signal);
+  }
   async function recover({agent, signal}, next) {
     const decision = await next();
     if (decision?.kind !== 'enter' || signal?.aborted || !skillOwners.has(agent)) return decision;
-    const {session} = agent;
-    if (!checked.has(agent)) {
-      checked.add(agent);
-      if (session.readEvents && session.isOwnSeq) {
-        try {
-          const events = await session.readEvents();
-          if (disposed || ctx.agents.get(session.id) !== agent || !skillOwners.has(agent) || signal?.aborted) {
-            checked.delete(agent);
-            return decision;
-          }
-          const records = readActivations(events, seq => session.isOwnSeq(seq));
-          for (const [name, record] of activations.get(agent) ?? []) records.set(name, record);
-          activations.set(agent, records);
-          const selection = snapshots.get(agent);
-          updateGenerationSkill(agent, selection);
-          register(agent);
-          registerWorkflow(agent, selection);
-        } catch (error) { ctx.logger?.warn?.('Imagen could not restore session tools', error); }
-      }
-    }
+    // A selection may have been enabled since initialization.
+    await restoreOnce(agent, signal);
+    if (disposed || signal?.aborted || !skillOwners.has(agent)) return decision;
     const notices = [];
     for (const registry of [skillOwners, workflowOwners]) {
       const name = registry.get(agent)?.definition.name;
@@ -510,7 +521,7 @@ export function installTools(ctx,{getSelection,workflowHasActiveTrigger=()=>fals
     skillOwners.get(agent)?.dispose();
     skillOwners.delete(agent);
     activations.delete(agent);
-    checked.delete(agent);
+    restorations.delete(agent);
     snapshots.delete(agent);
   }
   function refreshSelections(sid) {
@@ -522,7 +533,7 @@ export function installTools(ctx,{getSelection,workflowHasActiveTrigger=()=>fals
     }
     for (const agent of ctx.agents.list()) refresh(agent);
   }
-  subscriptions.push(ctx.on('agent/pre-step',recover),ctx.on('agent/created',({agent})=>refresh(agent)),ctx.on('agent/inbox/claimed',({agent,message})=>{
+  subscriptions.push(ctx.on('agent/pre-step',recover),ctx.on('agent/created',initialize),ctx.on('agent/inbox/claimed',({agent,message})=>{
     if (message.source?.kind==='user') refresh(agent, true);
   }),ctx.on('agent/status',({agent,status})=>{
     if (status==='idle') refresh(agent);
@@ -542,9 +553,9 @@ export function installTools(ctx,{getSelection,workflowHasActiveTrigger=()=>fals
     removeAgent(agent);
     for (const job of running.values()) if (job.sid === sessionId(agent)) job.controller.abort();
   }));
-  refreshSelections();
+  const ready = Promise.all(Array.from(ctx.agents.list(), agent => initialize({agent})));
   return {
-    getTask, cancelTask, refreshSelections, listTasks: sid => store.list(sid).map(projectTask),
+    ready, getTask, cancelTask, refreshSelections, listTasks: sid => store.list(sid).map(projectTask),
     dispose() {
       if (disposed) return;
       disposed = true;

@@ -24,7 +24,7 @@ const {createConfiguration, CUSTOM_WORKFLOW}=await import('./config.mjs');
 const workflowSkill={name:'imagen-workflow',content:'workflow instructions',resourceBase:{kind:'directory',path:'/skills/imagen-workflow'}};
 const ref={attachmentId:'test',mediaType:'image/png',bytes:8,width:1,height:1};
 const skill={name:'imagen',content:'instructions',resourceBase:{kind:'directory',path:'/skills/imagen'}};
-function fixture({background=false,vision=true,waitMs=1000,workflowHasActiveTrigger,workflowActions,nodeLookup,definition=skill,attachments,services={}}={}) {
+function fixture({background=false,vision=true,waitMs=1000,workflowHasActiveTrigger,workflowActions,nodeLookup,definition=skill,attachments,services={},session={}}={}) {
   const definitions=new Map(),registeredSkills=new Map(),events=new Map(),calls=[],notices=[];
   const started=Promise.withResolvers();
   let complete,fail;
@@ -42,6 +42,7 @@ function fixture({background=false,vision=true,waitMs=1000,workflowHasActiveTrig
     }};
   }
   const agent={id:'session',status:'idle',session:{id:'session',deriveMessages:()=>[{role:'user',source:{kind:'user'},content:[{type:'image',attachment:ref}]}]},model:{current:()=>({provider:'test',model:'chat'})},followup:m=>notices.push(m),inject:m=>notices.push(m),ctx:agentContext(definitions,registeredSkills)};
+  Object.assign(agent.session,session);
   const agents = new Map([[agent.id, agent]]);
   const selections = new Map([[agent.id, s]]);
   let reminder;
@@ -67,6 +68,40 @@ function replay(f, history, own=()=>true) {
   Object.assign(f.agent.session,{readEvents:async()=>history,isOwnSeq:own});
   return (kind='enter')=>f.events.get('agent/pre-step')({agent:f.agent},()=>({kind,startsRequestSeries:true,messages:[]}));
 }
+test('resume restores image tools before the first tool snapshot for wake and user input', async () => {
+  for (const kind of ['dsh-lpipe-wake', 'user']) {
+    const f=fixture(), history=Promise.withResolvers(), step=replay(f,history.promise);
+    const created=f.events.get('agent/created')({agent:f.agent,source:'resume'});
+    await flush();
+    assert.equal(f.definitions.size,0);
+    history.resolve(receipt());
+    await created;
+    f.events.get('agent/inbox/claimed')({agent:f.agent,message:{source:{kind}}});
+    // AgentLoop pins the exact definitions before it dispatches pre-step.
+    const first=new Map(f.definitions);
+    assert.deepEqual([...first.keys()],['imagen_task','imagen_generate'],kind);
+    assert.deepEqual((await step()).messages,[]);
+    for (const [name,entry] of first) {
+      assert.equal(f.definitions.get(name),entry);
+      assert.ok(entry.o.when({agent:f.agent}));
+    }
+    f.api.dispose();
+  }
+});
+test('plugin reload waits for live session history without admitting inherited receipts', async () => {
+  for (const own of [true,false]) {
+    const history=Promise.withResolvers();
+    const f=fixture({session:{readEvents:()=>history.promise,isOwnSeq:()=>own}});
+    let ready=false;
+    const done=f.api.ready.then(()=>{ready=true;});
+    await flush();
+    assert.equal(ready,false);
+    history.resolve(receipt());
+    await done;
+    assert.equal(f.definitions.size,own ? 2 : 0);
+    f.api.dispose();
+  }
+});
 test('restore own skill receipt once, preserve next and reject stale agent registrations', async () => {
   const f=fixture(), step=replay(f,receipt());
   await step('reject');
@@ -113,8 +148,10 @@ test('direct workflow invocation restores only workflow tools in ComfyUI',async(
   f.s.kind='comfy'; f.claim();
   const [,result,header]=receipt(workflowSkill,'imagen_workflow');
   const event={seq:1,type:'user/message',data:{source:{kind:'skill-invocation',form:'instructions',name:'imagen-workflow'},content:result.data.message.content}};
-  await replay(f,[event,header])();
+  const step=replay(f,[event,header]);
+  await f.events.get('agent/created')({agent:f.agent,source:'resume'});
   assert.deepEqual([...f.definitions.keys()],['imagen_workflow','imagen_nodes']);
+  assert.deepEqual((await step()).messages,[]);
 });
 test('folded images and old Focus labels resolve in order with no plugin bridge or file access',async()=>{
   const another={...ref,attachmentId:`sha256:${'a'.repeat(64)}`};
