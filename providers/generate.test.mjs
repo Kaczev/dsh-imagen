@@ -246,3 +246,43 @@ test('OpenAI discovery, generation and multipart edits round-trip through HTTP',
   assert.equal(JSON.parse(requests[1].body).size, '1536x1024');
   assert.match(requests[2].body, /filename="source.png"/);
 });
+
+test('bare API origins retry rejected routes once under /v1', async t => {
+  const png = await readFile(new URL('../assets/icon.png', import.meta.url));
+  const url = 'https://provider.example/';
+  const paths = [];
+  t.mock.method(globalThis, 'fetch', async (target, init) => {
+    const path = new URL(target).pathname;
+    paths.push(path);
+    assert.equal(init.headers.Authorization, 'Bearer local-test');
+    if (!path.startsWith('/v1/')) return new Response(null, {status:403});
+    if (path === '/v1/models') return Response.json({data:[{id:'example'}]});
+    if (path.endsWith('/edits')) assert.equal(init.body.get('image').name, 'in.png');
+    else assert.equal(JSON.parse(init.body).prompt, 'Test');
+    return Response.json({data:[{b64_json:png.toString('base64')}]});
+  });
+  assert.deepEqual(await listModels(url, 'local-test'), ['example']);
+  for (const images of [[], [{name:'in.png',mediaType:'image/png'}]]) {
+    await generate({kind:'api', url, apiKey:'local-test', modelId:'example'}, {images, count:1, prompt:'Test'}, {}, {
+      readImage:async()=>({data:png}), saveImages:async data=>data,
+    });
+  }
+  assert.deepEqual(paths, ['/models','/v1/models','/images/generations','/v1/images/generations','/images/edits','/v1/images/edits']);
+});
+
+test('explicit paths and ambiguous failures never trigger a second submission', async t => {
+  const paths = [];
+  let status;
+  t.mock.method(globalThis, 'fetch', async target => {
+    paths.push(new URL(target).pathname);
+    if (!status) throw Error('timeout');
+    return new Response(null, {status});
+  });
+  for (const [prefix, code] of [['/v1/',403],['/custom',404],['',429],['',500],['',0],['',405]]) {
+    paths.length = 0;
+    status = code;
+    const s = {kind:'api',url:'https://provider.example'+prefix,modelId:'example'};
+    await assert.rejects(generate(s,{prompt:'Test',count:1},{},{}), code === 405 ? /405 for \/images\/generations.*405 for \/v1\/images\/generations/ : /HTTP|timeout/);
+    assert.deepEqual(paths, code === 405 ? ['/images/generations','/v1/images/generations'] : [prefix.replace(/\/$/,'')+'/images/generations']);
+  }
+});

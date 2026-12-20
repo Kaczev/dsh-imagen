@@ -9,14 +9,28 @@ export function endpoint(value) {
   if (!['http:', 'https:'].includes(u.protocol) || u.username || u.password || u.search || u.hash) throw Error('Enter an HTTP(S) base URL without credentials, query or fragment.');
   return u.href.replace(/\/+$/, '');
 }
-async function request(url, init = {}) {
+async function request(url, init = {}, fallback) {
   const r = await fetch(url, { redirect: 'error', ...init });
-  if (!r.ok) throw Error(`Provider returned HTTP ${r.status} for ${new URL(url).pathname}.`);
+  if (!r.ok) {
+    await r.body?.cancel().catch(() => {});
+    const message = `Provider returned HTTP ${r.status} for ${new URL(url).pathname}.`;
+    if (!fallback || ![403, 404, 405].includes(r.status)) throw Error(message);
+    try { return await request(fallback, init); }
+    catch (error) {
+      init.signal?.throwIfAborted();
+      throw Error(`${message} ${error.message}`, {cause:error});
+    }
+  }
   return r;
+}
+function apiRequest(url, path, init) {
+  const base = endpoint(url);
+  // Keep explicit prefixes and credential bindings intact. Only bare origins are ambiguous.
+  return request(base + path, init, new URL(base).pathname === '/' ? `${base}/v1${path}` : undefined);
 }
 const auth = key => key ? { Authorization: `Bearer ${key}` } : {};
 export async function listModels(url, key) {
-  const response = await request(`${endpoint(url)}/models`, { headers: auth(key), signal: AbortSignal.timeout(20000) });
+  const response = await apiRequest(url, '/models', { headers: auth(key), signal: AbortSignal.timeout(20000) });
   const { data } = await response.json();
   if (!Array.isArray(data)) throw Error('Expected an OpenAI-compatible model list.');
   return [...new Set(data.map(item => item.id).filter(id => typeof id === 'string'))];
@@ -81,7 +95,7 @@ async function apiGenerate(s, a, { signal }, attachments) {
     headers['Content-Type'] = 'application/json';
     body = JSON.stringify(args);
   }
-  const response = await request(`${endpoint(s.url)}/images/${route}`, { method:'POST', headers, body, signal });
+  const response = await apiRequest(s.url, `/images/${route}`, { method:'POST', headers, body, signal });
   const payload = gif && response.body
     ? JSON.parse((await readBoundedBytes(response.body, n * MAX_GIF_BASE64 + 1024 * 1024, signal)).toString('utf8'))
     : await response.json();

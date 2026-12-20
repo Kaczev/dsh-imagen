@@ -213,7 +213,9 @@ test('model catalog and inline drafts stay in custom settings and validate befor
   const mount=app.mount(first.type),render=()=>mount(connectionOf(settings()).props);
   const details=()=>nodes(render(),'details')[0];
   details().props.onToggle({currentTarget:{open:true}});
-  enter(fieldControl(render(),'API URL'),'https://changed.invalid');
+  const address=fieldControl(render(),'API base URL (include /v1 if required)');
+  assert.equal(address.props.placeholder,'https://api.example.com/v1');
+  enter(address,'https://changed.invalid');
   assert.equal(details().props.open,true);
   assert.ok(btn(details(),'Fetch models'));
   await click(render,'Fetch models');assert.equal(app.calls.at(-1).body.id,'c');

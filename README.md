@@ -11,6 +11,7 @@ Imagen 要求 DeepSeek Harness `>=0.2.2-rc.5`。在 DSH 插件管理器里用包
 在插件管理器里打开 **Imagen 设置**，选一种后端：
 
 - **OpenAI 兼容 API**：添加 API 连接，填入服务商的 API 基础地址和密钥，再添加要使用的图像模型。只有服务商的该模型支持图像编辑时，才启用图像输入。API 密钥保存在 DSH 的凭据存储里，不写进插件配置。
+  例如，服务商的生图接口是 `https://api.example.com/v1/images/generations`，就填 `https://api.example.com/v1`。Imagen 保留你填写的路径。只填域名时，获取模型、生图或编辑请求若返回 HTTP 403、404 或 405，Imagen 会在同一地址补上 `/v1` 再试一次。
 - **ComfyUI**：填入 DSH 主机可访问的 ComfyUI 安装目录或工作流目录，点击 **获取工作流**，勾选要用的工作流并保存。Imagen 不会启动 ComfyUI，请在生成前自行启动它。通过目录导入的工作流不接收会话里的参考图。
 
 ## 在会话里使用
