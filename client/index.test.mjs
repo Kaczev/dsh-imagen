@@ -27,7 +27,7 @@ function harness(handler, language = 'en', browser = {}){
       calls.push({path,body,credentials:init.credentials});
       const result=await handler(path,body,init);
       return result instanceof Response?result:{ok:true,json:()=>result};
-    },document:{body:{},addEventListener(){},removeEventListener(){}}, Node:class {},Element:class {},HTMLButtonElement:class {},HTMLInputElement:class {},queueMicrotask,URLSearchParams,AbortController,setTimeout,clearTimeout,crypto,...browser
+    },document:{body:{},hasFocus:()=>true,addEventListener(){},removeEventListener(){}}, Node:class {},Element:class {},HTMLButtonElement:class {},HTMLInputElement:class {},queueMicrotask,URL,URLSearchParams,AbortController,setTimeout,clearTimeout,crypto,...browser
   });
   assert.equal(descriptor.id,'@kaczev/dsh-imagen');
   const primitives={useRowDragPreview:()=>({start(){},clear(){return true;}}),Checkbox:'checkbox',Tooltip:'tooltip',IconPlusOutlineRegular:'svg',MenuSurface:'div',MenuGroup:'menu-group',Input:'input',IconCheckOutlineRegular:'svg',IconChevronRightOutlineRegular:'svg',IconChevronDownOutlineRegular:'svg',IconCloseFillRegular:'svg',Modal:'dialog',Button:'button',Switch:'switch',IconDragHandleOutlineRegular:'svg',IconTrashOutlineRegular:'svg',isMobileDevice:()=>false,rankByName:(rows,q)=>rows.filter(row=>row.name.toLowerCase().includes(q.toLowerCase()))};
@@ -55,8 +55,9 @@ test('Chinese plugin detail opens the connection and workflow settings', async (
   assert.equal(nodes(page, 'h3')[0].children[0], '模型');
   assert.equal(nodes(page,'button').find(b=>b.props['aria-label']==='编辑 ComfyUI').props['aria-expanded'],false);
   assert.ok(btn(page,'添加提供商'));
-  assert.ok(btn(page, '保存配置'));
+  assert.equal(btn(page, '保存配置'),undefined);
   nodes(page,'button').find(b=>b.props['aria-label']==='编辑 ComfyUI').props.onClick();
+  assert.ok(btn(render(),'取消'));assert.ok(btn(render(),'保存'));
   for (const i of [1,2]) nodes(render(),'button').find(b=>b.props['aria-label']===`模型选项 ${i}`).props.onClick({currentTarget:{focus(){}}});
   const [graph, canvas] = nodes(render(),'switch');
   assert.equal(graph.props.checked,false);
@@ -73,6 +74,11 @@ const click=(render,label)=>{const tree=render();return (btn(tree,label)||nodes(
 const show=(render,pane)=>{trigger(render()).props.onClick();if(pane)click(render,pane);};
 const settingsView=app=>app.mount(app.slots.get('@kaczev/dsh-imagen'));
 const connectionOf=page=>nodes(page,'ul')[0].children.find(c=>typeof c?.type==='function');
+function editProvider(app,view){
+  const connection=connectionOf(view());connection.props.toggle();
+  const mount=app.mount(connection.type);
+  return ()=>mount(connectionOf(view()).props);
+}
 const fieldControl=(page,name)=>nodes(page,'label').find(n=>n.children[0]===name||n.children[1]===name).children.find(n=>n.type==='input');
 const enter=(control,value)=>control.props.onChange({target:{value}});
 const toggle=(control,checked)=>control.props.onChange({target:{checked}});
@@ -150,7 +156,7 @@ test('controlled loading, errors, retry and session changes remain explicit',()=
 test('successful settings save reloads the mounted composer catalog',async()=>{
   let saved=false;const app=harness((path,body)=>{if(path.endsWith('config')){if(body)saved=true;return cfg;}return saved?catalog:{options:[],id:''};});
   const settings=settingsView(app),pane=app.mount(app.slots.get('imagen'),{sessionId:'s'});
-  settings();pane();await tick();await click(settings,'Save settings');await tick();const picker=pane().children[1];assert.match(trigger(app.mount(picker.type,picker.props)()).props.title,/Flow/);
+  settings();pane();await tick();await click(editProvider(app,settings),'Apply');await tick();const picker=pane().children[1];assert.match(trigger(app.mount(picker.type,picker.props)()).props.title,/Flow/);
   await picker.props.onSelect({id:'off',resolution:''});assert.deepEqual(app.calls.at(-1),{path:'./api/imagen/selection?session=s',body:{id:'off',resolution:''},credentials:'same-origin'});
 });
 test('composer follows workflow activations and defers refresh during a manual selection', async () => {
@@ -202,33 +208,87 @@ test('composer follows workflow activations and defers refresh during a manual s
 
 test('saving preserves embedded graph and internal settings and clears the write-only key',async()=>{
   const data={...cfg,background:true,kreaEnabled:true};const app=harness(()=>data),render=settingsView(app);render();await tick();
+  const card=editProvider(app,render);
   assert.equal(nodes(render(),'textarea').length,0);connectionOf(render()).props.update({apiKey:'draft'});
-  await click(render,'Save settings');const body=app.calls.at(-1).body;assert.deepEqual(body.workflows,cfg.workflows);
+  await click(card,'Apply');const body=app.calls.at(-1).body;assert.deepEqual(body.workflows,cfg.workflows);
   assert.equal(body.background,true);assert.equal(body.kreaEnabled,true);assert.equal(body.connections[0].apiKey,'draft');assert.equal(connectionOf(render()).props.c.apiKey,undefined);
 });
-test('model catalog and inline drafts stay in custom settings and validate before saving',async()=>{
+test('settings follow pushes and reconnects without overwriting a draft or accepting stale responses',async()=>{
+  let source,version=1,release;
+  class EventSource { constructor(url){this.url=url;source=this;} }
+  const app=harness(async()=>{
+    const snapshot={...cfg,configRevision:version,connections:[{...cfg.connections[0],name:`Provider ${version}`,models:[{id:'a',name:`Image ${version}`}]}]};
+    if(version===2)await new Promise(resolve=>{release=resolve;});
+    return snapshot;
+  },'en',{EventSource});
+  const view=settingsView(app);view();await tick();
+  assert.equal(source.url,'./api/imagen/config-events');
+  const row=()=>connectionOf(view()).props;
+  row().toggle();
+  const connection=app.mount(connectionOf(view()).type);
+  const render=()=>connection(row());
+  const name=()=>nodes(render(),'input').find(n=>n.props['aria-label']==='Display name 1');
+  nodes(render(),'div').find(n=>n.props.className==='imn-ms-modelSummary').props.onClick();
+  assert.equal(name().props.value,'Image 1');
+  version=2;const slow=source.onmessage();
+  version=3;await source.onopen();release();await slow;
+  assert.equal(row().c.name,'Provider 3');
+  assert.equal(row().editing,true);
+  assert.equal(name().props.value,'Image 3');
+  row().update({name:'My draft'});
+  await source.onmessage();
+  assert.equal(btn(render(),'Apply').props.disabled,false);
+  version=4;await source.onmessage();
+  assert.equal(row().c.name,'My draft');
+  assert.equal(btn(render(),'Apply').props.disabled,true);
+  assert.match(nodes(render(),'p').find(n=>n.props.role==='alert').children[0],/Review your draft/);
+  click(view,'Discard draft and reload');
+  assert.equal(row().c.name,'Provider 4');
+  assert.equal(row().editing,false);
+  assert.ok(app.calls.every(call=>!call.body));
+});
+
+test('a push during save waits for the write and then reads the newest snapshot',async()=>{
+  let source,finish;
+  class EventSource { constructor(){source=this;} }
+  const snapshot=configRevision=>({...cfg,configRevision,connections:[{...cfg.connections[0],name:`Provider ${configRevision}`}]});
+  const app=harness((path,body)=>body?new Promise(resolve=>{finish=resolve;}):snapshot(finish?3:1),'en',{EventSource});
+  const view=settingsView(app);view();await tick();
+  const card=editProvider(app,view);
+  connectionOf(view()).props.update({name:'Provider 2'});
+  const saving=click(card,'Apply');
+  assert.ok(btn(card(),'Applying…').props.disabled);assert.ok(btn(card(),'Cancel').props.disabled);
+  await source.onmessage();assert.equal(app.calls.length,2);
+  finish(snapshot(2));await saving;await tick();
+  assert.equal(connectionOf(view()).props.c.name,'Provider 3');
+  assert.equal(nodes(view(),'div').some(n=>n.props.role==='alert'),false);
+});
+
+test('model catalog opens above advanced settings and new rows expand with labeled fields',async()=>{
   const app=harness((p,body)=>p.endsWith('models')?{models:['m1','m2']}:body||cfg);
   const settings=settingsView(app);settings();await tick();
   const first=connectionOf(settings());first.props.toggle();
   const mount=app.mount(first.type),render=()=>mount(connectionOf(settings()).props);
-  const details=()=>nodes(render(),'details')[0];
-  details().props.onToggle({currentTarget:{open:true}});
+  assert.equal(btn(render(),'Models').props['aria-expanded'],true);
+  assert.equal(btn(render(),'Advanced settings').props['aria-expanded'],false);
+  click(render,'Advanced settings');
   const address=fieldControl(render(),'API base URL (include /v1 if required)');
   assert.equal(address.props.placeholder,'https://api.example.com/v1');
   enter(address,'https://changed.invalid');
-  assert.equal(details().props.open,true);
-  assert.ok(btn(details(),'Fetch models'));
-  await click(render,'Fetch models');assert.equal(app.calls.at(-1).body.id,'c');
+  assert.ok(btn(render(),'Fetch available models'));
+  await click(render,'Fetch available models');assert.equal(app.calls.at(-1).body.id,'c');
   assert.equal(connectionOf(settings()).props.c.models.length,0);
   btn(nodes(render(),'dialog')[0].props.footer,'Cancel').props.onClick();
-  assert.ok(btn(details(),'Add model'));
+  assert.ok(btn(render(),'Add model'));
   const ids=()=>nodes(render(),'input').filter(n=>n.props['aria-label']?.startsWith('Model ID '));
   const rows=()=>nodes(render(),'div').filter(n=>n.props['data-row-key']);
   click(render,'Add model');
   assert.equal(ids()[0].props.value,'');assert.equal(ids()[0].props.autoFocus,true);
   assert.equal(ids()[0].props['aria-invalid'],true);
-  assert.equal(btn(settings(),'Save settings').props.disabled,true);
-  findButton(render(),'Model options 1').props.onClick({currentTarget:{focus(){}}});
+  const before=app.calls.length;await click(render,'Apply');assert.equal(app.calls.length,before);
+  assert.equal(findButton(render(),'Model options 1').props['aria-expanded'],true);
+  assert.equal(nodes(render(),'input').find(n=>n.props['aria-label']==='Display name 1').props.placeholder,'Defaults to the model ID');
+  assert.ok(nodes(render(),'p').some(n=>n.children[0]?.includes('Requests use the model ID')));
   const initial=nodes(render(),'switch')[0];
   assert.equal(initial.props.checked,false);
   assert.equal(initial.props.disabled,false);
@@ -247,8 +307,8 @@ test('model catalog and inline drafts stay in custom settings and validate befor
   findButton(render(),'Delete model 2').props.onClick();
   assert.deepEqual(ids().map(id=>id.props.value),[' custom ','']);
   findButton(render(),'Delete model 2').props.onClick();
-  assert.equal(btn(settings(),'Save settings').props.disabled,false);
-  await click(settings,'Save settings');
+  assert.equal(btn(render(),'Apply').props.disabled,false);
+  await click(render,'Apply');
   const added=app.calls.at(-1).body.connections[0].models[0];
   assert.equal(added.id,'custom');
   assert.equal(added.resolutionEnabled,false);
@@ -273,13 +333,13 @@ test('workflow discovery and selection store relative path, tiers and workflow f
   for(const value of ['', '0', '-1', '1.5', '1024', '9007199254740992']){
     enter(inputs()[1],value);assert.equal(inputs()[1].props['aria-invalid'],true);
     assert.ok(nodes(render(),'small').some(n=>n.props.id===inputs()[1].props['aria-describedby']));
-    assert.equal(btn(render(),'Save settings').props.disabled,true);
-    const before=app.calls.length;await click(render,'Save settings');assert.equal(app.calls.length,before);
+    const before=app.calls.length;await click(render,'Apply');assert.equal(app.calls.length,before);
   }
   enter(inputs()[1],'1536');nodes(render(),'switch')[0].props.onChange(false);
-  assert.equal(inputs().length,0);await click(render,'Save settings');
+  assert.equal(inputs().length,0);await click(render,'Apply');
   assert.deepEqual(app.calls.at(-1).body.workflows,[{...candidate,resolutionEnabled:false,resolutions:[1024,1536]}]);assert.equal(app.calls.at(-1).body.workflowFolder,'C:/ComfyUI');
-  enter(fieldControl(render(),'ComfyUI installation or workflow folder'),'D:/ComfyUI');assert.equal(btn(render(),'Save settings').props.disabled,true);
+  findButton(render(),'Edit ComfyUI').props.onClick();
+  enter(fieldControl(render(),'ComfyUI installation or workflow folder'),'D:/ComfyUI');assert.equal(btn(render(),'Apply').props.disabled,true);
   await click(render,'Fetch workflows');const checkbox=nodes(nodes(render(),'dialog')[0],'input').find(n=>n.props.type==='checkbox');assert.equal(checkbox.props.checked,true);
   checkbox.props.onChange({target:{checked:false}});confirm();assert.deepEqual(nodes(render(),'li').filter(n=>n.props.className==='imn-ms-modelEntry'),[]);
 });
@@ -288,16 +348,17 @@ test('picker stages search changes, preserves unlisted models and tuned rows',as
   const data={...cfg,connections:[{...cfg.connections[0],models:[kept,manual]}]};
   const app=harness(p=>p.endsWith('models')?{models:['m1','m2','m3']}:data),settings=settingsView(app);settings();await tick();
   const c=connectionOf(settings());let result;const render=app.mount(c.type,{...c.props,editing:true,update:p=>{result=p;}});
-  await click(render,'Fetch models');const modal=()=>nodes(render(),'dialog')[0];
+  await click(render,'Fetch available models');const modal=()=>nodes(render(),'dialog')[0];
   enter(nodes(modal(),'input').find(n=>n.props.type==='search'),'m2');click(render,'Select all');
   assert.equal(result,undefined);btn(modal().props.footer,'Cancel').props.onClick();assert.equal(result,undefined);
-  await click(render,'Fetch models');const m2=()=>nodes(modal(),'li').find(li=>nodes(li,'span').some(span=>span.children[0]==='m2'));
+  await click(render,'Fetch available models');const m2=()=>nodes(modal(),'li').find(li=>nodes(li,'span').some(span=>span.children[0]==='m2'));
   assert.equal(nodes(m2(),'input')[0].props.checked,false);
   enter(nodes(modal(),'input').find(n=>n.props.type==='search'),'m2');click(render,'Select all');btn(modal().props.footer,'Update list').props.onClick();
   assert.deepEqual([...result.models].map(m=>m.id),['m1','local','m2']);
   assert.equal(result.models[0],kept);
   assert.equal(result.models[1],manual);
   const fetched=result.models[2];
+  assert.equal(fetched.name,undefined);
   assert.equal(fetched.resolutionEnabled,false);
   assert.deepEqual([...fetched.resolutions],[1024]);
 });
@@ -305,11 +366,12 @@ test('row supports drag, keyboard order and independent image and resolution cap
   const rows=['a','b'].map(id=>({id,name:id,resolutions:[1024,1536]}));const data={...cfg,connections:[{...cfg.connections[0],models:rows}]};
   const app=harness(()=>data),settings=settingsView(app);settings();await tick();
   const c=connectionOf(settings());let result;const render=app.mount(c.type,{...c.props,editing:true,update:p=>{result=p;}});
-  const handles=nodes(render(),'button').filter(n=>n.props.draggable);handles[1].props.onKeyDown({key:'ArrowUp',preventDefault(){},stopPropagation(){}});assert.deepEqual([...result.models].map(m=>m.id),['b','a']);
+  const handles=nodes(render(),'div').filter(n=>n.props.draggable);findButton(render(),'Model options 2').props.onKeyDown({key:'ArrowUp',preventDefault(){},stopPropagation(){}});assert.deepEqual([...result.models].map(m=>m.id),['b','a']);
   handles[0].props.onDragStart({dataTransfer:{setData(){}},currentTarget:{closest:()=>({})}});
-  const target=nodes(render(),'div').find(n=>n.props.onDrop&&nodes(n,'input').some(input=>input.props.value==='b'));
+  const target=nodes(render(),'div').find(n=>n.props.onDrop&&nodes(n,'span').some(span=>span.children[0]==='b'));
   target.props.onDrop({preventDefault(){},currentTarget:{getBoundingClientRect:()=>({top:0,height:10})},clientY:9});assert.deepEqual([...result.models].map(m=>m.id),['b','a']);
-  nodes(render(),'button').find(b=>b.props['aria-label']==='Model options 1').props.onClick({currentTarget:{focus(){}}});
+  nodes(render(),'div').find(n=>n.props.className==='imn-ms-modelSummary').props.onClick();
+  assert.equal(nodes(render(),'div').filter(n=>n.props.draggable).length,1);
   const rowA=()=>result.models.find(m=>m.id==='a');
   nodes(render(),'checkbox').find(n=>n.props.label==='Image').props.onChange(true);assert.equal(rowA().supportsImages,true);
   nodes(render(),'button').find(n=>n.props['aria-label']==='Remove preset 2').props.onClick();assert.deepEqual([...rowA().resolutions],[1024]);
@@ -521,20 +583,72 @@ test('live generation offers one cancel request and preserves its receipt during
   assert.equal(summaryOf(app,render()),'Cancelled');
 });
 
-test('provider edit toggles one editor at a time and drafts may be revealed without loading a saved key',async()=>{
-  const app=harness(()=>({...cfg,connections:[{...cfg.connections[0],hasKey:true,keyPreview:'12345678••••1234'}]}));
-  const page=settingsView(app);page();await tick();
-  const first=connectionOf(page()),row=app.mount(first.type,first.props);
-  assert.equal(nodes(row(),'input').length,0);
-  btn(row(),'Edit').props.onClick();const edited=connectionOf(page());
-  const key=tree=>nodes(tree,'input').find(n=>n.props.autoComplete==='new-password');
-  const masked=key(row(edited.props));assert.equal(masked.props.value,'');assert.equal(masked.props.placeholder,'12345678••••1234');
-  assert.equal(nodes(row(edited.props),'button').some(b=>b.props['aria-label']==='Show key'),false);
-  await click(page,'Save settings');
-  assert.equal('keyPreview' in app.calls.at(-1).body.connections[0],false);
-  assert.equal('apiKey' in app.calls.at(-1).body.connections[0],false);
-  enter(masked,'unsaved');const draft=connectionOf(page());const opened=row(draft.props);
-  nodes(opened,'button').find(b=>b.props['aria-label']==='Show key').props.onClick();assert.equal(key(row(draft.props)).props.type,'text');
-  nodes(page(),'button').find(b=>b.props['aria-label']==='Edit ComfyUI').props.onClick();assert.equal(connectionOf(page()).props.editing,false);
-  btn(page(),'Add provider').props.onClick();assert.equal(nodes(page(),'ul')[0].children.filter(n=>typeof n.type==='function'&&n.props.editing).length,1);
+const keyed={...cfg,configRevision:'v1',connections:[{...cfg.connections[0],hasKey:true,keyPreview:'sk-12345••••••••1234'}]};
+const keyInput=tree=>nodes(tree,'input').find(n=>n.props.autoComplete==='new-password');
+const keyText=tree=>nodes(tree,'span').find(n=>n.props.className==='imn-ms-keyDisplayValue')?.children[0];
+test('saved key stays read-only across address edits and discovery; Apply closes only this card',async()=>{
+  const app=harness(path=>path.endsWith('models')?{models:[]}:keyed),page=settingsView(app);page();await tick();
+  const row=editProvider(app,page);
+  assert.equal(btn(row(),'Edit'),undefined);assert.equal(keyInput(row()),undefined);
+  assert.equal(keyText(row()),keyed.connections[0].keyPreview);
+  const footer=nodes(row(),'div').find(n=>n.props.className?.includes('editorFooterSticky'));
+  assert.deepEqual(nodes(footer,'button').map(b=>b.children[0]),['Cancel','Apply']);
+  click(row,'Advanced settings');enter(fieldControl(row(),'API base URL (include /v1 if required)'),'https://new.invalid');
+  assert.equal(keyText(row()),keyed.connections[0].keyPreview);
+  assert.match(nodes(row(),'div').find(n=>n.props.className==='imn-ms-editorNotes').children[0].children[0],/https:\/\/new.invalid/);
+  await click(row,'Fetch available models');
+  assert.deepEqual(app.calls.at(-1).body,{id:'c',url:'https://new.invalid',configRevision:'v1',useSavedKey:true});
+  await click(row,'Apply');assert.equal(connectionOf(page()).props.editing,false);
+  assert.deepEqual(app.calls.at(-1).body.connections[0],{...cfg.connections[0],url:'https://new.invalid'});
+});
+test('external origin changes show a pending key, and malformed addresses cannot submit',async()=>{
+  const app=harness(()=>({...keyed,connections:[{...keyed.connections[0],keyNeedsApproval:true}]}));
+  const page=settingsView(app);page();await tick();const card=editProvider(app,page);
+  assert.ok(nodes(card(),'span').some(n=>n.children[0]==='Key saved. Review the new address.'));
+  const address=()=>fieldControl(card(),'API base URL (include /v1 if required)');
+  for(const bad of ['file:///temp','https://example.invalid?x=y','https://user@example.invalid']){
+    enter(address(),bad);await click(card,'Apply');assert.equal(address().props['aria-invalid'],true);
+    assert.equal(btn(card(),'Fetch available models').props.disabled,true);
+  }
+  assert.equal(app.calls.length,1);
+  enter(address(),keyed.connections[0].url);await click(card,'Apply');
+  assert.equal(app.calls.at(-1).body.connections[0].useSavedKey,true);
+});
+test('replacement validates, reveals only the typed value, and returns to masked text on Enter or blur',async()=>{
+  const app=harness(()=>keyed),page=settingsView(app);page();await tick();
+  const row=editProvider(app,page),key=()=>keyInput(row()),replace=()=>findButton(row(),'Replace API key').props.onClick();
+  replace();assert.equal(key().props.value,'');assert.equal(key().props.autoFocus,true);
+  const blur=()=>nodes(row(),'div').find(n=>n.props.className==='imn-ms-keyInput').props.onBlur({currentTarget:{contains:()=>false}});
+  blur();assert.equal(keyText(row()),keyed.connections[0].keyPreview);replace();
+  for(const value of ['  ','bad key','KEY=value','"quoted"','非法']){
+    enter(key(),value);blur();assert.equal(key().props['aria-invalid'],true);await click(row,'Apply');
+  }
+  assert.equal(app.calls.length,1);
+  enter(key(),'  new-key  ');findButton(row(),'Show secret').props.onClick();assert.equal(key().props.type,'text');
+  const press=isComposing=>key().props.onKeyDown({key:'Enter',nativeEvent:{isComposing},preventDefault(){}});
+  press(true);assert.ok(key());press(false);assert.equal(keyText(row()),'•••••••');
+  assert.equal(findButton(row(),'Replace API key').props.autoFocus,true);replace();assert.equal(key().props.type,'password');
+  blur();assert.equal(keyText(row()),'•••••••');await click(row,'Apply');
+  assert.equal(app.calls.at(-1).body.connections[0].apiKey,'new-key');
+});
+test('clear is staged, cancellation and switching editors discard it, failed saves retain it',async()=>{
+  const app=harness((path,body)=>body?Response.json({message:'not writable'},{status:400}):keyed),page=settingsView(app);page();await tick();
+  function stage(){const row=editProvider(app,page);findButton(row(),'Clear API key').props.onClick();return row;}
+  const row=stage();assert.equal(keyInput(row()).props.value,'');assert.equal(btn(row(),'Fetch available models').props.disabled,true);
+  click(row,'Cancel');assert.equal(connectionOf(page()).props.c.clearKey,undefined);
+  stage();findButton(page(),'Edit ComfyUI').props.onClick();assert.equal(connectionOf(page()).props.c.clearKey,undefined);
+  assert.equal(app.calls.length,1);
+  const retry=stage();await click(retry,'Apply');assert.equal(app.calls.at(-1).body.connections[0].clearKey,true);
+  assert.ok(nodes(retry(),'p').some(p=>p.children[0]==='not writable'));assert.ok(keyInput(retry()));
+  click(retry,'Cancel');assert.equal(connectionOf(page()).props.c.clearKey,undefined);
+});
+test('creation uses its own footer; deletion asks first and never submits draft secrets',async()=>{
+  const app=harness((p,b)=>b||keyed),page=settingsView(app);page();await tick();click(page,'Add provider');
+  const added=()=>nodes(page(),'ul')[0].children.find(n=>n.props.editing);
+  const mount=app.mount(added().type),card=()=>mount(added().props);
+  assert.ok(btn(card(),'Create provider'));click(card,'Cancel');assert.equal(added(),undefined);
+  const row=editProvider(app,page);findButton(row(),'Replace API key').props.onClick();enter(keyInput(row()),'unsaved');
+  click(row,'Delete');assert.equal(app.calls.length,1);
+  const footer=nodes(page(),'dialog')[0].props.footer;await btn(footer,'Delete C').props.onClick();
+  assert.deepEqual(app.calls.at(-1).body.connections,[]);assert.equal(connectionOf(page()),undefined);
 });

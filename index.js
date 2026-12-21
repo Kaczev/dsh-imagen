@@ -29,6 +29,9 @@ export async function apply(ctx, rawConfig) {
   };
   updateKrea(config);
   const api = installApi(ctx, config, updateKrea);
+  ctx.on('app-boot/config-reload', () => {
+    void api.state.reload(() => rawConfig.get()).catch(error => ctx.logger.warn('Imagen configuration reload failed', error));
+  });
   const tools = installTools(ctx, {
     getSelection: api.state.getSelection,
     workflowHasActiveTrigger,

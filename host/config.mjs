@@ -7,9 +7,24 @@ import { endpoint, listModels } from '../providers/generate.mjs';
 import { workflowId, validPath } from './workflows.mjs';
 export const CUSTOM_WORKFLOW = 'comfy:@custom';
 export const COMFY_URL = 'http://127.0.0.1:8188';
-export class WorkflowRevisionConflict extends Error {}
+export class ConfigRevisionConflict extends Error {}
 const presetRatios = ['1:1','4:3','3:4','3:2','2:3','16:9','9:16','21:9'];
 const CREDENTIAL_SCOPE = 'dsh-imagen';
+// Same preview as DSH credentials-local: leave at least eight characters hidden.
+function maskCredential(value) {
+  const chars = Array.from(value);
+  const prefix = chars.findIndex(c => c === '-' || c === '_') + 1 + 5;
+  const hidden = chars.length - prefix - 4;
+  return hidden < 8 ? '•'.repeat(chars.length) : chars.slice(0,prefix).join('') + '•'.repeat(hidden) + chars.slice(-4).join('');
+}
+function typedKey(value) {
+  if (value === undefined || value === '') return;
+  if (typeof value !== 'string' || !/^[\x21-\x7e]+$/.test(value.trim())) throw Error('Invalid API key format.');
+  return value.trim();
+}
+const originOf = url => new URL(url).origin;
+const providerKey = id => credentialKey(CREDENTIAL_SCOPE, `provider-${id}`);
+const legacyKey = (id, url) => credentialKey(CREDENTIAL_SCOPE, `endpoint-${createHash('sha256').update(JSON.stringify([id, endpoint(url)])).digest('hex')}`);
 const presetSchema = Schema.array(Schema.number().min(1).step(1));
 const outputTypes = ['image', 'gif'];
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -48,7 +63,7 @@ export const Config = Schema.object({
     name: Schema.string(), url: Schema.string(),
     models: Schema.array(Schema.object({
       id: Schema.string(), name: Schema.string(),
-      resolutions: presetSchema, ratios: Schema.array(Schema.string()),
+      resolutions: presetSchema.default([1024]), ratios: Schema.array(Schema.string()),
       supportsImages: Schema.boolean().default(false), resolutionEnabled: Schema.boolean().default(true),
       outputTypes: Schema.array(Schema.union(outputTypes)).default(['image']),
     })),
@@ -83,7 +98,9 @@ export function validateConfig(input) {
       if (!Array.isArray(outputs) || !outputs.length || outputs.some(type => !outputTypes.includes(type)) || new Set(outputs).size !== outputs.length) {
         throw Error('Select at least one distinct output type (image or GIF).');
       }
-      return { id, name: String(model.name || id), resolutions, ratios, outputTypes: outputTypes.filter(type => outputs.includes(type)), resolutionEnabled: model.resolutionEnabled !== false, supportsImages: model.supportsImages === true };
+      // Older Imagen versions materialized the ID as the default display name.
+      const name = String(model.name ?? '').trim();
+      return { id, ...(name && name !== id && {name}), resolutions, ratios, outputTypes: outputTypes.filter(type => outputs.includes(type)), resolutionEnabled: model.resolutionEnabled !== false, supportsImages: model.supportsImages === true };
     });
     return { id: item.id, name: item.name, url, models };
   });
@@ -99,39 +116,53 @@ export function validateConfig(input) {
     if (!record(bindings)) throw Error(`Workflow ${name} needs a bindings object.`);
     return {id, name, url:endpoint(item.url), graph, ...normalizeWorkflowMetadata({...item, format:'api'})};
   });
+  if (new Set(connections.map(row => row.id)).size !== connections.length || new Set(workflows.map(row => row.id)).size !== workflows.length) throw Error('Duplicate Imagen configuration id.');
   const choice = input.lastSelection;
   const lastSelection = typeof choice?.id === 'string' && choice.id
     ? { id: choice.id, ...(Number.isSafeInteger(choice.resolution) ? { resolution: choice.resolution } : {}) } : undefined;
   return { ...(lastSelection && { lastSelection }), connections, workflows, workflowFolder:String(input.workflowFolder || '').trim(), kreaEnabled: input.kreaEnabled === true, background: input.background === true };
 }
 
-export function createConfiguration(ctx, config, onSave = async () => {}, onWorkflowActivated = () => {}) {
-  let workflowRevision = randomUUID(), nextCustomEpoch = 0, nextSelectionRevision = 0;
+export function createConfiguration(ctx, initial, onChange = () => {}, onWorkflowActivated = () => {}) {
+  // The picker owns lastSelection, not the settings form or its revision.
+  let {lastSelection, ...config} = initial;
+  let configRevision = randomUUID(), nextCustomEpoch = 0, nextSelectionRevision = 0;
   let pending = Promise.resolve();
   function serialize(operation) {
     const result = pending.then(operation);
     pending = result.catch(() => {});
     return result;
   }
-  const keyFor = (id, url) => credentialKey(CREDENTIAL_SCOPE, `endpoint-${createHash("sha256").update(JSON.stringify([id, endpoint(url)])).digest("hex")}`);
+  // A provider owns its key. Remember the approved origin alongside it, so an
+  // external config edit cannot silently redirect authenticated requests.
+  async function credential({id,url}) {
+    const store = ctx.credentials;
+    if (!store) return;
+    const saved = await store.readRecord(providerKey(id));
+    if (saved?.kind === 'grant') return saved.payload;
+    const legacy = await store.readRecord(legacyKey(id,url));
+    if (legacy?.kind === 'api-key' && legacy.key) return {key:legacy.key, origin:originOf(url), legacy:true};
+  }
   async function apiKey(id, url) {
-    const record = await ctx.credentials?.readRecord(keyFor(id, url));
-    return record?.kind === 'api-key' ? record.key : undefined;
+    const row = config.connections.find(c => c.id === id && c.url === endpoint(url));
+    if (!row) return;
+    const saved = await credential(row);
+    if (saved && saved.origin !== originOf(url)) throw Error('Review and save the new provider address in Imagen settings before using the saved key.');
+    return saved?.key;
   }
   async function publicConfig() {
     const saved = structuredClone(config);
     return {
-      ...saved, workflowRevision,
+      ...saved, configRevision,
       connections: await Promise.all(saved.connections.map(async row => {
-        const key = await apiKey(row.id, row.url);
-        let keyPreview = '';
-        if (key) keyPreview = key.length > 12 ? `${key.slice(0, 8)}••••${key.slice(-4)}` : '••••';
-        return { ...row, hasKey: Boolean(key), keyPreview };
+        const stored = await credential(row);
+        const info = await ctx.credentials?.describeRecord?.(stored?.legacy ? legacyKey(row.id,row.url) : providerKey(row.id));
+        return { ...row, hasKey: Boolean(stored?.key), keyPreview:stored?.key ? maskCredential(stored.key) : '',
+          keyWritable:!!ctx.credentials && info?.writable !== false, keyNeedsApproval:!!stored && stored.origin !== originOf(row.url) };
       })),
     };
   }
   const selections = new Map();
-  let lastSelection = config.lastSelection;
   function selection(sessionId) {
     const key = String(sessionId);
     const current = selections.get(key) ?? (lastSelection?.id === CUSTOM_WORKFLOW ? {} : lastSelection) ?? {};
@@ -230,6 +261,32 @@ export function createConfiguration(ctx, config, onSave = async () => {}, onWork
       else if (folderChanged && choice.id === CUSTOM_WORKFLOW) selections.set(sid, {...choice, customEpoch:++nextCustomEpoch});
     }
   }
+  function replaceSettings(next) {
+    if (isDeepStrictEqual(config, next)) return false;
+    reconcileSelections(next.workflows, config.workflowFolder !== next.workflowFolder);
+    config = next;
+    configRevision = randomUUID();
+    return true;
+  }
+  // A local edit also triggers config-reload. Read after the writer finishes,
+  // not when the event is emitted, so an older echo cannot roll back a save.
+  function reload(read) {
+    return serialize(async () => {
+      const {lastSelection:choice, ...next} = validateConfig(read());
+      // A legacy address hash cannot be looked up once the previous URL is lost.
+      for (const old of config.connections) {
+        const row = next.connections.find(c => c.id === old.id);
+        if (!row || row.url === old.url) continue;
+        const saved = await credential(old);
+        if (saved?.legacy) {
+          await ctx.credentials.modifyRecord(providerKey(old.id), async current => current ?? {kind:'grant',payload:{key:saved.key,origin:saved.origin}});
+          await ctx.credentials.deleteRecord(legacyKey(old.id,old.url));
+        }
+      }
+      lastSelection = choice;
+      if (replaceSettings(next)) await onChange(config);
+    });
+  }
   // Workflow file changes and settings saves share the same queue.
   async function editWorkflows(folder, change) {
     const editor = ctx.get('configEditor');
@@ -245,53 +302,86 @@ export function createConfiguration(ctx, config, onSave = async () => {}, onWork
       return {...previous, workflows, ...(last && {lastSelection:last})};
     });
     reconcileSelections(workflows);
-    config = {...config, workflows, ...(lastSelection && {lastSelection})};
+    config = {...config, workflows};
   }
   function mutateWorkflowLibrary(operation) {
-    return serialize(() => operation({
-      ...workflowLibrary(), editWorkflows,
-      // The caller already holds the queue through file and config changes.
-      activateSavedWorkflow: (sessionId, workflowId, clearDraft) => commitWorkflowSelection(sessionId, `comfy:${workflowId}`, clearDraft),
-      onFileChanged: () => { workflowRevision = randomUUID(); },
-    }));
+    return serialize(async () => {
+      const before = configRevision;
+      try {
+        return await operation({
+          ...workflowLibrary(), editWorkflows,
+          activateSavedWorkflow: (sessionId, workflowId, clearDraft) => commitWorkflowSelection(sessionId, `comfy:${workflowId}`, clearDraft),
+          onFileChanged: () => { configRevision = randomUUID(); },
+        });
+      } finally {
+        if (before !== configRevision) await onChange(config);
+      }
+    });
   }
-  async function discover(url, apiKeyValue, id) {
+  async function discover(url, apiKeyValue, id, useSavedKey, revision) {
     const row = config.connections.find(item => item.id === id);
     const target = endpoint(url || row?.url);
-    return listModels(target, apiKeyValue || (row && endpoint(row.url) === target ? await apiKey(id, target) : undefined));
+    let key = typedKey(apiKeyValue);
+    if (!key && row && useSavedKey !== false) {
+      const saved = await credential(row);
+      if (saved && saved.origin !== originOf(target) && !(useSavedKey === true && revision === configRevision)) {
+        throw new ConfigRevisionConflict('Review the new provider address before fetching models.');
+      }
+      key = saved?.key;
+    }
+    return listModels(target, key);
   }
   function save(next) {
     return serialize(() => persistSettings(next));
   }
   async function persistSettings(next) {
-    if (next?.workflowRevision !== workflowRevision) throw new WorkflowRevisionConflict('The workflow library changed. Reopen Imagen settings before saving.');
+    if (next?.configRevision !== configRevision) throw new ConfigRevisionConflict('Imagen settings changed. Reload settings before saving.');
     const clean = validateConfig(next);
-    if (new Set(clean.connections.map(x => x.id)).size !== clean.connections.length || new Set(clean.workflows.map(x => x.id)).size !== clean.workflows.length) throw Error('Duplicate Imagen configuration id.');
-    const previous = config.connections;
-    for (const connection of clean.connections) {
-      const rawKey = next.connections.find(row => row.id === connection.id)?.apiKey;
-      if (typeof rawKey === 'string' && rawKey.length) {
-        if (!ctx.credentials) throw Error('Credential storage is not available in this profile.');
-        await ctx.credentials.modifyRecord(keyFor(connection.id, connection.url), async () => ({ kind: 'api-key', key: rawKey }));
-      }
-    }
     const editor = ctx.get('configEditor');
     const entry = ctx.fiber.entry;
     if (!editor || entry === undefined) throw Error('Configuration cannot be saved in this profile.');
     delete clean.lastSelection; // Settings forms do not own the composer's last choice.
     const folderChanged = config.workflowFolder !== clean.workflowFolder;
-    await editor.edit(entry, current => {
-      const last = removedSelection(current?.lastSelection, clean.workflows, folderChanged) ? {id:'off'} : current?.lastSelection;
-      return {...clean, ...(last && {lastSelection:last})};
-    });
-    if (folderChanged || !isDeepStrictEqual(config.workflows, clean.workflows)) workflowRevision = randomUUID();
-    reconcileSelections(clean.workflows, folderChanged);
-    config = clean;
-    for (const old of previous) {
-      if (!clean.connections.some(row => row.id === old.id && row.url === old.url)) await ctx.credentials?.deleteRecord(keyFor(old.id, old.url));
+    const previous = new Map(config.connections.map(c => [c.id,c]));
+    const undo = [];
+    async function write(key, value) {
+      const store = ctx.credentials;
+      if (!store) throw Error('Credential storage is not available in this profile.');
+      const prior = await store.readRecord(key);
+      if (isDeepStrictEqual(prior,value)) return;
+      const put = record => record ? store.modifyRecord(key,async () => record) : store.deleteRecord(key);
+      await put(value);
+      undo.push(() => put(prior));
     }
-    await onSave(clean);
+    try {
+      for (const [index,row] of clean.connections.entries()) {
+        const input = next.connections[index], old = previous.get(row.id);
+        previous.delete(row.id);
+        const key = typedKey(input.apiKey);
+        if (!key && !input.clearKey && !input.useSavedKey && old?.url === row.url) continue;
+        const saved = old && await credential(old);
+        const value = key ?? (input.clearKey ? undefined : saved?.key);
+        if (value || saved || input.clearKey) {
+          await write(providerKey(row.id), value ? {kind:'grant',payload:{key:value,origin:originOf(row.url)}} : undefined);
+          if (saved?.legacy) await write(legacyKey(old.id,old.url),undefined);
+        }
+      }
+      for (const old of previous.values()) {
+        const saved = await credential(old);
+        if (saved) await write(saved.legacy ? legacyKey(old.id,old.url) : providerKey(old.id),undefined);
+      }
+      await editor.edit(entry, current => {
+        const last = removedSelection(current?.lastSelection, clean.workflows, folderChanged) ? {id:'off'} : current?.lastSelection;
+        return {...clean, ...(last && {lastSelection:last})};
+      });
+    } catch (error) {
+      for (const restore of undo.reverse()) await restore();
+      throw error;
+    }
+    const changed = replaceSettings(clean);
+    if (!changed && undo.length) configRevision = randomUUID();
+    if (changed || next.configRevision !== configRevision) await onChange(config);
     return publicConfig();
   }
-  return {publicConfig, getSelection, selection, setSelection, activateWorkflow, discover, save, workflowLibrary, mutateWorkflowLibrary, getApiKey:apiKey};
+  return {publicConfig, reload, getSelection, selection, setSelection, activateWorkflow, discover, save, workflowLibrary, mutateWorkflowLibrary, getApiKey:apiKey};
 }

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
+import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -162,10 +163,10 @@ test('saving a draft registers and selects the named workflow only in the author
   assert.ok(!Object.hasOwn(stored.workflows[0], 'graph'));
   assert.deepEqual(stored.workflows[0].bindings, {prompt:'1.prompt', width:'1.width', height:'1.height'});
   assert.equal(stored.workflows[0].resolutionEnabled, false);
-  assert.ok(!Object.hasOwn(stored, 'workflowRevision'));
+  assert.ok(!Object.hasOwn(stored, 'configRevision'));
 
   const settings = await read('config');
-  assert.notEqual(settings.workflowRevision, stale.workflowRevision);
+  assert.notEqual(settings.configRevision, stale.configRevision);
   assert.deepEqual(settings.workflows, stored.workflows);
   const selection = await read(picker);
   assert.equal(selection.id, savedId);
@@ -258,6 +259,51 @@ function fixture() {
   ] };
 }
 
+test('profile reload updates open settings, picker and tools, but rejects stale writes and invalid snapshots', {timeout:3000}, async t => {
+  const {installApi} = await import('./api.mjs');
+  const routes = new Map(), changes = [], refreshes = [];
+  const api = installApi({connection:{fetch:{register(route) {
+    routes.set(route.path, route.fetch);
+    return () => routes.delete(route.path);
+  }}}, logger:{warn(){}}}, validateConfig(fixture()), next => changes.push(next.kreaEnabled));
+  t.after(() => api.dispose());
+  api.attachTools({refreshSelections:() => refreshes.push(api.state.getSelection('s'))});
+  const fetch = (resource, init) => routes.get('/api/imagen/'+resource.split('?')[0])(new Request('http://localhost/api/imagen/'+resource,init));
+  const listen = async path => {
+    const reader = (await fetch(path)).body.getReader();
+    await reader.read();
+    return reader;
+  };
+  const settings = await listen('config-events'), picker = await listen('selection-events?session=s');
+  const stale = await (await fetch('config')).json();
+  assert.equal(api.state.getSelection('s').name,'a');
+  const file = {...fixture(),background:true,kreaEnabled:true,lastSelection:{id:'off'}};
+  Object.assign(file.connections[0].models[0],{name:'Portrait',resolutions:[512],supportsImages:true});
+  await api.state.reload(() => file);
+  assert.equal(new TextDecoder().decode((await settings.read()).value),'data: config\n\n');
+  assert.equal(new TextDecoder().decode((await picker.read()).value),'data: selection\n\n');
+  assert.deepEqual(changes,[true]);
+  assert.equal(refreshes[0].modelId,'a');
+  assert.equal(refreshes[0].background,true);
+  assert.equal(refreshes[0].supportsImages,true);
+  assert.equal(refreshes[0].resolution,512);
+  assert.equal((await (await fetch('selection?session=s')).json()).options[0].name,'Portrait');
+  assert.equal(api.state.selection('new').id,'off');
+  assert.equal((await fetch('config',{method:'POST',body:JSON.stringify(stale)})).status,409);
+  const fresh = await api.state.publicConfig();
+  assert.equal(fresh.connections[0].models[0].name,'Portrait');
+  await api.state.reload(() => structuredClone(file));
+  await api.state.reload(() => ({...file,lastSelection:{id:'api:provider:a',resolution:512}}));
+  await assert.rejects(api.state.reload(() => ({connections:[...file.connections,...file.connections]})), /Duplicate/);
+  assert.deepEqual(await api.state.publicConfig(),fresh);
+  assert.equal(changes.length,1);
+  await api.state.reload(() => ({}));
+  assert.equal(api.state.getSelection('s'),undefined);
+  assert.deepEqual(changes,[true,false]);
+  await settings.cancel();
+  await picker.cancel();
+});
+
 test('new sessions inherit the last explicit choice after settings saves and host restarts', async () => {
   let stored = fixture();
   const ctx = {fiber:{entry:'imagen'},get:()=>({edit:async(_,apply)=>{stored=apply(stored);}})};
@@ -296,7 +342,7 @@ test('saved credential previews mask short keys and stay out of persisted config
     fiber: {entry:'imagen'}, get: () => ({edit: async (_, apply) => { persisted = apply(); }}),
   };
   const state = createConfiguration(ctx, validateConfig(fixture()));
-  for (const [value, expected] of [[undefined, ''], ['short', '••••'], ['123456789012', '••••'], ['abcdefgh-hidden-wxyz', 'abcdefgh••••wxyz']]) {
+  for (const [value, expected] of [[undefined, ''], ['short', '•••••'], ['123456789012', '•'.repeat(12)], ['sk-12345hidden12wxyz', 'sk-12345••••••••wxyz'], ['12345678901234567','12345••••••••4567']]) {
     key = value;
     const visible = await state.publicConfig();
     assert.equal(visible.connections[0].hasKey, Boolean(key));
@@ -307,28 +353,86 @@ test('saved credential previews mask short keys and stay out of persisted config
   }
 });
 
-test('replacing a saved key scopes its preview to the saved endpoint', async () => {
+function credentialFixture() {
   const records = new Map();
+  let stored=validateConfig(fixture());
   const ctx = {
     credentials: {
       readRecord: async id => records.get(id),
       modifyRecord: async (id, update) => records.set(id, await update(records.get(id))),
       deleteRecord: async id => records.delete(id),
     },
-    fiber: {entry:'imagen'}, get: () => ({edit: async (_, apply) => apply()}),
+    fiber: {entry:'imagen'}, get: () => ({edit: async (_, apply) => {stored=apply(stored);}}),
   };
-  const state = createConfiguration(ctx, validateConfig(fixture()));
+  const start=()=>createConfiguration(ctx,stored);
+  return {ctx,records,start,state:start(),stored:()=>stored};
+}
+
+test('address edits preserve the provider key through restart; replacement and clearing are explicit', async () => {
+  const {state,start,records,stored}=credentialFixture();
   const config = await state.publicConfig();
-  config.connections[0].apiKey = 'abcdefgh-first-wxyz';
+  config.connections[0].apiKey = '  sk-12345hidden12wxyz  ';
   const saved = await state.save(config);
   const row = saved.connections[0];
-  assert.equal(row.keyPreview, 'abcdefgh••••wxyz');
-  assert.equal(await state.getApiKey(row.id, row.url), config.connections[0].apiKey);
+  assert.equal(row.keyPreview, 'sk-12345••••••••wxyz');
+  assert.equal(await state.getApiKey(row.id, row.url), config.connections[0].apiKey.trim());
   assert.ok(!Object.hasOwn(row, 'apiKey'));
+  const old=row.url;
   row.url = 'https://other.example.invalid';
   const moved = await state.save(saved);
-  assert.equal(moved.connections[0].keyPreview, '');
+  assert.equal(moved.connections[0].keyPreview, row.keyPreview);
+  assert.equal(await state.getApiKey(row.id,old),undefined);
+  assert.equal(await start().getApiKey(row.id,row.url),config.connections[0].apiKey.trim());
+  assert.equal(records.size,1);
+  assert.equal(JSON.stringify(stored()).includes('hidden12'),false);
+  moved.connections[0].apiKey='replacement';
+  const replaced=await state.save(moved);
+  assert.notEqual(replaced.configRevision,moved.configRevision);
+  assert.equal(await state.getApiKey(row.id,row.url),'replacement');
+  replaced.connections[0].clearKey=true;
+  const cleared=await state.save(replaced);
+  assert.notEqual(cleared.configRevision,replaced.configRevision);
+  assert.equal(cleared.connections[0].hasKey,false);
   assert.equal(records.size, 0);
+});
+
+test('legacy endpoint records survive reload and wait for review before using a different origin',async t=>{
+  const {state,records}=credentialFixture();
+  const file=fixture(),row=file.connections[0];
+  const old='dsh-imagen/endpoint-'+createHash('sha256').update(JSON.stringify([row.id,row.url])).digest('hex');
+  records.set(old,{kind:'api-key',key:'legacy-test'});
+  row.url+='/v1';await state.reload(()=>file);
+  assert.equal(await state.getApiKey(row.id,row.url),'legacy-test');
+  assert.equal(records.has(old),false);
+  row.url='https://new.invalid';await state.reload(()=>file);
+  const cfg=await state.publicConfig();
+  assert.equal(cfg.connections[0].hasKey,true);assert.equal(cfg.connections[0].keyNeedsApproval,true);
+  await assert.rejects(state.getApiKey(row.id,row.url),/Review/);
+  const probe=t.mock.method(globalThis,'fetch',async()=>Response.json({data:[{id:'sample'}]}));
+  await assert.rejects(state.discover(row.url,undefined,row.id,true,'outdated'),/Review/);
+  assert.equal(probe.mock.callCount(),0);
+  assert.deepEqual(await state.discover(row.url,undefined,row.id,true,cfg.configRevision),['sample']);
+  assert.equal(probe.mock.calls[0].arguments[1].headers.Authorization,'Bearer legacy-test');
+  await state.save(cfg);await assert.rejects(state.getApiKey(row.id,row.url),/Review/);
+  cfg.connections[0].useSavedKey=true;
+  const saved=await state.save(cfg);
+  assert.equal(saved.connections[0].keyNeedsApproval,false);
+  assert.equal(await state.getApiKey(row.id,row.url),'legacy-test');
+  saved.connections=[];await state.save(saved);assert.equal(records.size,0);
+});
+
+test('failed config writes roll back staged changes and never migrate keys to another provider',async()=>{
+  const {state,ctx,records}=credentialFixture();
+  const cfg=await state.publicConfig();cfg.connections[0].apiKey='original';
+  const saved=await state.save(cfg),row=saved.connections[0];
+  ctx.get=()=>({edit:async()=>{throw Error('read-only');}});
+  for(const patch of [{apiKey:'new-key'},{clearKey:true},{url:'https://other.invalid'}]){
+    await assert.rejects(state.save({...saved,connections:[{...row,...patch}]}),/read-only/);
+    assert.equal(await state.getApiKey(row.id,row.url),'original');
+    assert.equal(await state.getApiKey('other',row.url),undefined);
+    assert.deepEqual(await state.publicConfig(),saved);assert.equal(records.size,1);
+  }
+  await assert.rejects(state.save({...saved,connections:[{...row,apiKey:'not a key'}]}),/format/);
 });
 
 test('model IDs are trimmed and unique within each connection', () => {
@@ -339,6 +443,24 @@ test('model IDs are trimmed and unique within each connection', () => {
   assert.throws(() => validateConfig(config), /duplicate/i);
 });
 
+test('display names never change the request model and old ID copies follow a renamed ID', async () => {
+  const input = fixture();
+  input.connections[0].models[0].name = 'a';
+  const state = createConfiguration({fiber:{entry:'imagen'},get:()=>({edit:async(_,apply)=>apply(input)})},validateConfig(input));
+  const form = await state.publicConfig();
+  assert.equal(form.connections[0].models[0].name,undefined);
+  form.connections[0].models[0].id = 'new:id';
+  const renamed = await state.save(form);
+  assert.equal(state.getSelection('s').name,'new:id');
+  renamed.connections[0].models[0].name = ' My image model ';
+  const aliased = await state.save(renamed);
+  assert.equal(state.getSelection('s').modelId,'new:id');
+  assert.equal(state.getSelection('s').name,'My image model');
+  aliased.connections[0].models[0].name = '  ';
+  await state.save(aliased);
+  assert.equal(state.getSelection('s').name,'new:id');
+});
+
 test('API output capabilities default to images and persist the chosen options', async () => {
   const original = fixture();
   const previous = validateConfig(original);
@@ -346,13 +468,13 @@ test('API output capabilities default to images and persist the chosen options',
   const ctx = {fiber:{entry:'imagen'},get:()=>({edit:async(_,apply)=>{saved=apply(saved);}})};
   const state = createConfiguration(ctx,previous);
   assert.deepEqual(state.getSelection('session').outputTypes,['image']);
-  const config = await state.publicConfig();
+  let config = await state.publicConfig();
   config.connections[0].models[0].outputTypes = ['gif','image'];
-  await state.save(config);
+  config = await state.save(config);
   assert.deepEqual(saved.connections[0].models[0].outputTypes,['image','gif']);
   assert.deepEqual(state.getSelection('session').outputTypes,['image','gif']);
   config.connections[0].models[0].outputTypes = ['gif'];
-  await state.save(config);
+  config = await state.save(config);
   assert.deepEqual(state.getSelection('session').outputTypes,['gif']);
   for (const value of [null,[],['gif','gif'],['png']]) {
     config.connections[0].models[0].outputTypes = value;

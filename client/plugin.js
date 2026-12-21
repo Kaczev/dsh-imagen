@@ -5,17 +5,17 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
     .imn,.imn-menu,.imn-composer{color:var(--dsw-alias-label-primary);font:inherit;min-width:0}
     .imn *,.imn-menu *,.imn-composer *{box-sizing:border-box}
     .imn :focus-visible,.imn-menu :focus-visible,.imn-composer :focus-visible{outline:2px solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:1px}
-    /* Settings material and metrics from rc.5 ModelsSection.module.css. */
+    /* Settings material and metrics from ModelsSection.module.css. */
     .imn-settings{max-width:720px}.imn-settings fieldset,.imn-providers,.imn-card,.imn-editor,.imn-catalog,.imn-field,.imn-model-body,.imn-custom-body{display:flex;flex-direction:column;min-width:0}
     .imn-settings fieldset{gap:12px;padding:0;margin:0;border:0}.imn-settings h3{font-size:16px;font-weight:500;line-height:24px;margin:0}.imn-intro{margin:0;font-size:14px;line-height:22px;color:var(--dsw-alias-label-tertiary)}
     .imn-providers{list-style:none;margin:12px 0 0;padding:0;gap:8px}.imn-card{gap:12px;padding:12px 14px;border:.5px solid var(--dsw-alias-settings-card-stroke);background:var(--dsw-alias-settings-card-fill);border-radius:var(--dsw-radius-xl)}
-    .imn-provider-head,.imn-identity,.imn-actions,.imn-line,.imn-inline,.imn-editor-actions{display:flex;align-items:center}.imn-provider-head{gap:10px}.imn-identity{min-width:0;gap:6px;flex-wrap:wrap}.imn-name{font-size:14px;line-height:22px;font-weight:500;overflow-wrap:anywhere}.imn-tag{padding:1px 6px;border:.5px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-xs);font-size:11px;line-height:16px;color:var(--dsw-alias-label-secondary)}
+    .imn-provider-head,.imn-identity,.imn-actions,.imn-line,.imn-inline{display:flex;align-items:center}.imn-provider-head{gap:10px;min-height:28px}.imn-identity{min-width:0;gap:6px;flex-wrap:wrap}.imn-name{font-size:14px;line-height:22px;font-weight:500;overflow-wrap:anywhere}.imn-tag{padding:1px 6px;border:.5px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-xs);font-size:11px;line-height:16px;color:var(--dsw-alias-label-secondary)}
     .imn-dot{width:8px;height:8px;border-radius:50%;flex:none;background:var(--dsw-alias-state-error-primary)}.imn-dot[data-ready=true]{background:var(--dsw-alias-state-success-primary)}.imn-actions{margin-left:auto;gap:4px;flex:none}
-    .imn :where(button:not([class]),button[class=""],button.imn-primary,button.imn-danger,button.imn-add-provider,button.imn-key-toggle,button.imn-drag){display:inline-flex;align-items:center;justify-content:center;gap:4px;height:36px;padding:0 14px;border:.5px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-md);font:inherit;font-size:14px;line-height:22px;background:transparent;color:var(--dsw-alias-label-primary);cursor:pointer}.imn button:disabled,.imn-menu button:disabled{opacity:.4;cursor:default}
+    .imn :where(button:not([class]),button[class=""],button.imn-primary,button.imn-danger,button.imn-add-provider,button.imn-drag){display:inline-flex;align-items:center;justify-content:center;gap:4px;height:36px;padding:0 14px;border:.5px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-md);font:inherit;font-size:14px;line-height:22px;background:transparent;color:var(--dsw-alias-label-primary);cursor:pointer}.imn button:disabled,.imn-menu button:disabled{opacity:.4;cursor:default}
     .imn .imn-primary{border:0;background:var(--dsw-alias-button-primary-fill);color:var(--dsw-alias-label-primary-foreground)}.imn .imn-danger{border:0;color:var(--dsw-alias-state-error-primary)}.imn .imn-actions button{height:28px;padding:0 10px;border-radius:var(--dsw-radius-sm);font-size:12px;line-height:18px}.imn button.imn-add-provider{width:100%;height:44px;gap:6px;border:1px dashed var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-lg)}.imn-add-provider::before{content:'+';font-size:16px}
     .imn-editor{gap:14px;padding:14px 16px;background:var(--dsw-alias-bg-module-platform);border-radius:var(--dsw-radius-lg)}.imn-field{gap:6px;font-weight:500;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary)}
-    .imn-input{width:100%;height:32px;min-width:0;padding:0 10px;border:.5px solid var(--dsw-alias-border-l4);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;font-size:14px;font-weight:400;line-height:22px}.imn-input:focus{outline:0;border-color:var(--dsw-alias-state-business-primary)}.imn-input::placeholder{color:var(--dsw-alias-label-dimmed)}.imn-key{position:relative}.imn-key[data-saved=true] input::placeholder{color:var(--dsw-alias-label-primary)}.imn-key input{padding-right:40px}.imn .imn-key-toggle{position:absolute;inset:1px 1px 1px auto;width:32px;height:auto;padding:0;border:0;color:var(--dsw-alias-label-secondary)}
-    .imn-line{justify-content:space-between;gap:12px}.imn-inline{flex-wrap:wrap;gap:8px}.imn-inline>.imn-field{flex:1 1 160px}.imn-inline>.imn-field+button{align-self:flex-end}.imn-editor-actions{justify-content:flex-end;gap:8px}.imn-check{display:flex;align-items:center;gap:6px;min-height:28px;font-size:13px;overflow-wrap:anywhere}.imn-check input{margin:0;accent-color:var(--dsw-alias-state-business-primary)}
+    .imn-input{width:100%;height:32px;min-width:0;padding:0 10px;border:.5px solid var(--dsw-alias-border-l4);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;font-size:14px;font-weight:400;line-height:22px}.imn-input:focus{outline:0;border-color:var(--dsw-alias-state-business-primary)}.imn-input::placeholder{color:var(--dsw-alias-label-dimmed)}
+    .imn-line{justify-content:space-between;gap:12px}.imn-inline{flex-wrap:wrap;gap:8px}.imn-inline>.imn-field{flex:1 1 160px}.imn-inline>.imn-field+button{align-self:flex-end}.imn-check{display:flex;align-items:center;gap:6px;min-height:28px;font-size:13px;overflow-wrap:anywhere}.imn-check input{margin:0;accent-color:var(--dsw-alias-state-business-primary)}
     .imn-custom{border-top:.5px solid var(--dsw-alias-border-l2);padding-top:10px}.imn-custom>summary{width:fit-content;font-size:12px;line-height:18px;font-weight:500;color:var(--dsw-alias-label-secondary);cursor:pointer}.imn-custom-body{padding-top:12px;gap:12px}.imn-catalog{gap:12px;padding-top:16px;border-top:.5px solid var(--dsw-alias-border-l2)}
     .imn-model{min-width:0;border:.5px solid var(--dsw-alias-border-l4);border-radius:var(--dsw-radius-lg);padding:6px}.imn-model summary{list-style:none;display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr) 28px;align-items:center;gap:6px;cursor:pointer}.imn-model summary::-webkit-details-marker{display:none}.imn-model-value{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:30px}.imn-model[open] .imn-disclosure{transform:rotate(90deg)}.imn-model-body{gap:12px;padding:16px 4px 6px}.imn small,.imn [role=status]{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary);overflow-wrap:anywhere}.imn [role=status]{margin:0}.imn [role=status]:empty{display:none}
     .imn-fetch-dialog{max-width:520px}.imn-candidates{max-height:min(320px,50dvh);overflow:auto;padding:0;margin:12px 0 0;list-style:none}.imn-candidates .imn-check{width:100%;padding:4px 8px;font-size:14px;overflow-wrap:anywhere}.imn-candidates li:hover{background:var(--dsw-alias-interactive-bg-hover);border-radius:var(--dsw-radius-md)}
@@ -27,7 +27,7 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
     [data-composer-card] div:has(>.imn-composer)>:not(.imn-composer){flex:0 1 auto;max-width:100%}
     .imn-composer{display:flex;justify-content:flex-end;flex:1 0 104px;width:104px;min-width:min(104px,100%);max-width:190px;container-type:inline-size}
     .imn-composer[data-state=off]{min-width:32px;width:32px;flex-basis:32px;max-width:100px}
-    @media(hover:hover){.imn :where(button:not([class]),button[class=""],button[class^="imn-"]):not(:disabled):hover{background:var(--dsw-alias-interactive-bg-hover)}.imn .imn-primary:hover{background:var(--dsw-alias-button-primary-hover)}}` + "@include model-select.css" + "@include model-settings.css" + "@include tool-views.css";
+    @media(hover:hover){.imn :where(button:not([class]),button[class=""],button[class^="imn-"]:not([class^="imn-ms-"])):not(:disabled):hover{background:var(--dsw-alias-interactive-bg-hover)}.imn .imn-primary:hover{background:var(--dsw-alias-button-primary-hover)}}` + "@include model-select.css" + "@include model-settings.css" + "@include tool-views.css";
   const post=body=>({method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
   async function request(path,init){
     const response=await fetch(base+path,{cache:'no-store',credentials:'same-origin',...init});
@@ -90,7 +90,7 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
           events.onmessage = invalidate;
         }
         void refresh();
-        selectionListeners.add(refresh);
+        if (!events) selectionListeners.add(refresh);
         return () => {
           version.current++;
           if (writing.current?.sessionId === sessionId) writing.current = null;
@@ -108,20 +108,23 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
         selected:catalog && {id:catalog.id || 'off', resolution:catalog.resolution || ''},
         loading:state?.loading ?? !state, error:state?.error, onRetry:() => synchronize(), onSelect:synchronize, onOpen:() => synchronize(undefined,true)}));
     }
-    function providerHeader({name, custom, credential, editing, toggle, remove}) {
+    function providerHeader({name, custom, credential, pendingApproval, editing, toggle, remove, notice}) {
       const edit=t('编辑','Edit');
+      const keyStatus=pendingApproval?t('密钥已保存，请确认新地址','Key saved. Review the new address.'):
+        credential?t('密钥已配置','Key configured'):t('未配置密钥','Key missing');
       return h('div',{className:'imn-provider-head'},
         h('span',{className:'imn-identity'},h('span',{className:'imn-name'},name),
           custom&&h('span',{className:'imn-tag'},t('自定义','Custom')),
-          credential!==undefined&&h('span',{className:'imn-dot',role:'img','data-ready':credential,'aria-label':credential?t('密钥已配置','Key configured'):t('未配置密钥','Key missing'),title:credential?t('密钥已配置','Key configured'):t('未配置密钥','Key missing')})),
+          pendingApproval?h('span',{className:ms('notice')},keyStatus):credential!==undefined&&h('span',{className:'imn-dot',role:'img','data-ready':credential,'aria-label':keyStatus,title:keyStatus}),
+          notice&&h('span',{role:'status',className:ms('savedNotice')},notice)),
         h('span',{className:'imn-actions'},
-          h('button',{type:'button','aria-label':`${edit} ${name}`,'aria-expanded':editing,onClick:toggle},edit),
-          remove&&button(t('删除','Delete'),remove,false,'imn-danger')));
+          !editing&&h('button',{type:'button','aria-label':`${edit} ${name}`,'aria-expanded':false,onClick:toggle},edit),
+          remove&&h('button',{type:'button',className:'imn-danger','aria-label':t('删除 ','Delete ')+name,onClick:remove},t('删除','Delete'))));
     }
     function makePicker(candidates){
       return {candidates:[...new Map(candidates.map(c=>[c.id,c])).values()],query:'',flipped:[]};
     }
-    // Adapted from DSH 0.2.2-rc.5 ModelListEditor, ModelRow and ModelReasoningEfforts.
+    // Model catalog and rows adapted from DSH 0.3.0-rc.4 (client/DEEPSEEK-LICENSE).
     const ms = (...names) => names.map(name => 'imn-ms-' + name).join(' ');
     function pickerState(picker, rows, create) {
       const configured = new Set(rows.map(row => row.id));
@@ -166,8 +169,20 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
     const rowKeys = new WeakMap();
     const autofocusRows = new WeakSet();
     const rowKey = row => { if (!rowKeys.has(row)) rowKeys.set(row, crypto.randomUUID()); return rowKeys.get(row); };
+    // Preserve the expanded row and focus across a fresh snapshot. Draft rows
+    // keep their own keys while their IDs are being typed or reordered.
+    function inheritRowKeys(previous, snapshot) {
+      const providers=new Map(previous?.connections.map(c=>[c.id,c.models]));
+      for(const c of snapshot.connections){
+        const models=providers.get(c.id);
+        if(!models)continue;
+        const keys=new Map(models.map(row=>[row.id.trim(),rowKeys.get(row)]));
+        for(const row of c.models)if(keys.get(row.id))rowKeys.set(row,keys.get(row.id));
+      }
+      return snapshot;
+    }
     const modelIdError = (row, rows) => !row.id.trim() ? t('请输入模型 ID。','Enter a model ID.') : rows.some(other=>other!==row && other.id.trim()===row.id.trim()) ? t('模型 ID 已存在。','This model ID is already listed.') : '';
-    const newModel=c=>({id:c.id,name:c.name||c.id,supportsImages:false,resolutionEnabled:false,resolutions:[1024]});
+    const newModel=c=>({id:c.id,supportsImages:false,resolutionEnabled:false,resolutions:[1024]});
     const levelsOf = item => item.resolutions ?? [1024];
     function levelError(levels, index) {
       const value = Number(levels[index]);
@@ -245,34 +260,122 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
       function input(label, value, attrs) {
         return h('input',{className:ms('input'),type:'text',value,placeholder:label,'aria-label':label+' '+position,...attrs});
       }
+      const idLabel=apiModel?t('模型 ID','Model ID'):t('工作流','Workflow');
+      const id=apiModel?item.id:item.path||item.name;
       const name=t('显示名称','Display name');
-      return h('div',{key,className:ms('modelEntry'),'data-row-key':key,'data-dragging':editor.dragging===key||undefined,
+      const options=t('模型选项','Model options');
+      const alias=item.name===id?'':item.name||'';
+      const hint=t('Imagen 将模型 ID 发给提供商。显示名称只用于模型列表，留空时显示模型 ID。','Requests use the model ID. The display name only appears in the picker and defaults to the model ID.');
+      const invalid=idError||levelsOf(item).some((_,i)=>levelError(levelsOf(item),i));
+      return h('div',{key,className:ms('modelEntry'),'data-row-key':key,'data-invalid':!!invalid||undefined,'data-dragging':editor.dragging===key||undefined,
+        draggable:!expanded||undefined,
+        onDragStart:expanded?undefined:e=>{e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('application/x-imagen-model-order',String(position));editor.start(key);editor.preview.start(e,e.currentTarget);},
+        onDragEnd:()=>{editor.preview.clear();editor.end();},
         'data-drop-target':editor.target?.id===key?editor.target.side:undefined,
         onDragOver:e=>{if(canDrop){e.preventDefault();e.dataTransfer.dropEffect='move';editor.over({id:key,side:half(e)});}},
         onDragLeave:e=>{if(!e.currentTarget.contains(e.relatedTarget)&&editor.target?.id===key)editor.over(null);},
         onDrop:e=>{if(!canDrop)return;e.preventDefault();const from=rows.findIndex(r=>(apiModel?rowKey(r):r.id)===editor.dragging);move(from,index+(half(e)==='after'?1:0)-(from<index?1:0));editor.end();}},
-        h('div',{className:ms('modelRow'),'data-expanded':expanded||undefined},h(ui.Tooltip,{label:reorderHelp,portal:true},
-          h('button',{type:'button',className:ms('iconButton','modelDragHandle'),'aria-label':t('排序','Reorder')+' '+position,'aria-keyshortcuts':'ArrowUp ArrowDown','aria-description':reorderHelp,draggable:true,
-            onDragStart:e=>{e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('application/x-imagen-model-order',String(position));editor.start(key);editor.preview.start(e,e.currentTarget.closest('[data-row-key]'));},
-            onDragEnd:()=>{editor.preview.clear();editor.end();},onKeyDown:e=>{if(e.key==='ArrowUp'||e.key==='ArrowDown'){e.preventDefault();e.stopPropagation();move(index,index+(e.key==='ArrowUp'?-1:1));}}},h(ui.IconDragHandleOutlineRegular,{size:14}))),
-          input(apiModel?t('模型 ID','Model ID'):t('工作流','Workflow'),apiModel?item.id:item.path||item.name,{readOnly:!apiModel,autoFocus:autofocusRows.has(item),onChange:apiModel?e=>update({id:e.target.value}):undefined,'aria-invalid':!!idError,'aria-describedby':idError?`imn-id-${key}`:undefined}),
-          h('button',{type:'button',className:ms('iconButton'),'aria-label':t('模型选项','Model options')+' '+position,'aria-expanded':expanded,title:t('模型选项','Model options'),onClick:e=>{e.currentTarget.focus();editor.toggle(key);}},h(expanded?ui.IconChevronDownOutlineRegular:ui.IconChevronRightOutlineRegular,{size:14})),
+        !expanded&&h('span',{className:ms('modelGrip'),'aria-hidden':true},h(ui.IconDragDotsFillRegular||ui.IconDragHandleOutlineRegular,{size:14})),
+        h('div',{className:ms('modelRow'),'data-expanded':expanded||undefined},
+          expanded?h(R.Fragment,null,
+            h('label',{className:ms('modelField')},h('span',{className:ms('modelFieldLabel')},idLabel),
+              input(idLabel,id,{readOnly:!apiModel,autoFocus:autofocusRows.has(item),onChange:apiModel?e=>update({id:e.target.value}):undefined,'aria-invalid':!!idError,'aria-describedby':idError?`imn-id-${key}`:undefined}),
+              idError&&h('small',{id:`imn-id-${key}`,className:ms('error')},idError)),
+            h('label',{className:ms('modelField','modelName')},h('span',{className:ms('modelFieldLabel')},name),
+              input(name,item.name||'',{readOnly:!apiModel,placeholder:apiModel?t('留空时使用模型 ID','Defaults to the model ID'):name,onChange:e=>update({name:e.target.value})})))
+          :h('div',{className:ms('modelSummary'),onClick:()=>editor.toggle(key)},
+            h('span',{className:ms('modelSummaryId'),title:id,'data-unnamed':!id||undefined},id||idLabel),
+            alias&&h('span',{className:ms('modelSummaryName'),title:alias},alias)),
+          h('button',{type:'button',className:ms('iconButton'),'aria-label':options+' '+position,'aria-expanded':expanded,title:options,
+            'aria-keyshortcuts':expanded?undefined:'ArrowUp ArrowDown','aria-description':expanded?undefined:reorderHelp,
+            onKeyDown:e=>{if(!expanded&&(e.key==='ArrowUp'||e.key==='ArrowDown')){e.preventDefault();e.stopPropagation();move(index,index+(e.key==='ArrowUp'?-1:1));}},
+            onClick:e=>{e.currentTarget.focus();editor.toggle(key);}},h(expanded?ui.IconChevronDownOutlineRegular:ui.IconChevronRightOutlineRegular,{size:14})),
           h('button',{type:'button',className:ms('iconButton','iconButtonDanger'),'aria-label':t('删除模型','Delete model')+' '+position,title:t('删除模型','Delete model'),onClick:remove},h(ui.IconTrashOutlineRegular,{size:14})),
-          idError && h('small',{id:`imn-id-${key}`,className:ms('error'),style:{gridColumn:'1 / -1'}},idError),
-          h('label',{className:ms('modelField','modelName')},h('span',{className:ms('modelFieldLabel','modelNameLabel')},name),input(name,item.name||'',{readOnly:!apiModel,onFocus:()=>{if(!expanded)editor.toggle(key);},onChange:e=>update({name:e.target.value})})),
+          expanded&&apiModel&&h('p',{className:ms('modelHint')},hint),
           expanded && h('div',{className:ms('modelAdvanced')},h('div',{className:ms('modelTypes')},h('fieldset',{'aria-label':t('输入类型','Input types')+' '+position},
             h('legend',{className:ms('modelFieldLabel')},t('输入类型','Input types')),h('div',{className:ms('modelInputChoices')},
               h(ui.Checkbox,{label:t('文本','Text'),checked:promptAllowed&&item.supportsPrompt!==false,disabled:true}),h(ui.Checkbox,{label:t('图片','Image'),checked:imageAllowed&&(item.supportsImages??!apiModel),disabled:!imageAllowed,onChange:supportsImages=>update({supportsImages})}))),apiModel&&outputEditor(item,update,position)),resolutionEditor(item,update,position,sizeAllowed))));
     }
-    function Connection({c,update,remove,editing,toggle}){
-      const [customOpen,setCustomOpen]=R.useState(!c.url),[catalog,setCatalog]=R.useState(null),[busy,work]=R.useState(false),[err,fail]=R.useState('');
-      const [revealed,reveal]=R.useState(false),editor=useRowEditor();
+    // Adapted from DSH ApiKeyInput, apiKeyFailure and EditorFooter (MIT).
+    function keyFailure({apiKey:raw='',hasKey}) {
+      if (!raw) return '';
+      const value=raw.trim();
+      if (!value) return hasKey ? t('请输入 API 密钥；留空则保持已存储的密钥。','Enter the API key, or leave the field empty to keep the stored one.')
+        : t('请输入 API 密钥；若该提供商以其他方式鉴权，可以留空。','Enter the API key, or leave the field empty if this provider authenticates another way.');
+      if (!/^[\x21-\x7e]+$/.test(value) || /^[A-Z][A-Z0-9_]*=[^=]/.test(value) || /^(["'`]).*\1$/.test(value)) {
+        return t('该 API 密钥格式错误，请检查。','This API key is not in a valid format. Please check it.');
+      }
+      return '';
+    }
+    function useApiKeyInput(c,update,disabled,error) {
+      const [mode,setMode]=R.useState('readOnly'),[revealedValue,reveal]=R.useState();
+      const saved=c.hasKey&&!c.clearKey, value=c.apiKey??'', label=t('API 密钥','API key');
+      const canReveal=!!value&&!disabled, revealed=canReveal&&revealedValue===value;
+      const settles=saved&&!error;
+      const leave=next=>{reveal(undefined);setMode(next);};
+      function action(title,icon,clear=false) {
+        return h(ui.Tooltip,{label:title,side:'top',portal:true},h('button',{
+          type:'button',className:clear?ms('iconButton','iconButtonDanger'):ms('iconButton'),'aria-label':title,
+          disabled,autoFocus:!clear&&mode==='returned',onClick:()=>{setMode('editing');if(clear)update({apiKey:'',clearKey:true});}
+        },h(icon,{size:14})));
+      }
+      const eye='M1.5 8C2.9 5.25 5.25 3.5 8 3.5C10.75 3.5 13.1 5.25 14.5 8C13.1 10.75 10.75 12.5 8 12.5C5.25 12.5 2.9 10.75 1.5 8Z';
+      return h('div',{className:ms('field')},h('span',{className:ms('fieldLabel')},label),
+        saved&&mode!=='editing' ? h('div',{className:ms('keyDisplay')},
+          h('span',{className:ms('keyDisplayValue')},value?'•'.repeat(Array.from(value.trim()).length):c.keyPreview||'••••••••'),
+          action(t('更换 API 密钥','Replace API key'),ui.IconEditOutlineRegular),
+          c.keyWritable!==false&&action(t('清除 API 密钥','Clear API key'),ui.IconTrashOutlineRegular,true)) :
+        h('div',{className:ms('keyInput'),onBlur:e=>{
+          if(settles&&!e.currentTarget.contains(e.relatedTarget)&&document.hasFocus())leave('readOnly');
+        }},h('input',{className:canReveal?ms('input','keyInputFilled'):ms('input'),type:revealed?'text':'password',disabled,
+          'aria-label':label,'aria-invalid':!!error,autoFocus:mode==='editing',autoComplete:'new-password',value,
+          placeholder:saved?t('输入新的 API 密钥','Enter a new API key'):t('输入 API 密钥','Enter your API key'),
+          onChange:e=>{reveal(undefined);update({apiKey:e.target.value,clearKey:false});},
+          onKeyDown:e=>{if(e.key==='Enter'&&!e.nativeEvent.isComposing&&settles){e.preventDefault();leave('returned');}}}),
+          canReveal&&h('button',{type:'button',className:ms('keyToggle'),'aria-label':revealed?t('隐藏密钥','Hide secret'):t('显示密钥','Show secret'),
+            'aria-pressed':revealed,onMouseDown:e=>e.preventDefault(),onClick:()=>reveal(revealed?undefined:value)},
+            h('svg',{viewBox:'0 0 16 16',width:16,height:16,fill:'none',stroke:'currentColor',strokeWidth:1.3,strokeLinecap:'round','aria-hidden':true},
+              h('path',{d:eye+(revealed?'M2.5 2.5L13.5 13.5':'M10 8C10 9.1 9.1 10 8 10C6.9 10 6 9.1 6 8C6 6.9 6.9 6 8 6C9.1 6 10 6.9 10 8Z')})))),
+        error&&h('p',{className:ms('error')},error));
+    }
+    function editorFooter({saving,creating,blocked,cancel,submit,note,hint}) {
+      const label=creating ? saving?t('创建中…','Creating…'):t('创建提供商','Create provider')
+        : saving?t('保存中…','Applying…'):t('保存','Apply');
+      return h('div',{className:ms('editorFooter','editorFooterSticky')},
+        h('div',{className:ms('editorNotes')},note?h('p',{className:ms('error'),role:'alert'},note):hint&&h('p',{className:ms('notice')},hint)),
+        h('div',{className:ms('editorActions')},button(t('取消','Cancel'),cancel,saving,ms('secondaryButton')),
+          button(label,submit,!!(saving||blocked),ms('primaryButton'))));
+    }
+    function focusInvalid(event,editor,key) {
+      if(key&&!editor.expanded.includes(key))editor.toggle(key);
+      const card=event?.currentTarget.closest('.imn-editor');
+      if(card)requestAnimationFrame(()=>card.querySelector('[aria-invalid="true"]')?.focus());
+    }
+    function origin(url){
+      try {
+        const u=new URL(url);
+        return ['http:','https:'].includes(u.protocol)&&!u.username&&!u.password&&!u.search&&!u.hash?u.origin:'';
+      } catch {return '';}
+    }
+    function Connection({c,update,remove,editing,toggle,original,revision,actions={},notice}){
+      const [advanced,setAdvanced]=R.useState(!c.url||!!c.keyNeedsApproval),[modelsOpen,setModelsOpen]=R.useState(true);
+      const [catalog,setCatalog]=R.useState(null),[busy,work]=R.useState(false),[err,fail]=R.useState('');
+      const [checkedUrl,checkUrl]=R.useState(false);
+      const editor=useRowEditor(),error=keyFailure(c);
+      const keyInput=useApiKeyInput(c,update,actions.saving||c.keyWritable===false,error);
+      const reuse=!!c.hasKey&&!c.clearKey&&!c.apiKey;
+      const target=origin(c.url);
+      const redirect=reuse&&target&&(c.keyNeedsApproval||target!==origin(original?.url??c.url));
+      const hint=redirect?t(`获取模型或保存后，Imagen 将使用已存密钥访问 ${target}。`,`Fetching models or applying will use the saved key at ${target}.`):'';
+      const urlError=checkedUrl&&!target?t('请输入不含凭据、查询参数和片段的 HTTP 或 HTTPS 地址。','Enter an HTTP(S) base URL without credentials, query or fragment.'):'';
       async function discover(){
-        work(true);fail('');try{const data=await request('models',post({id:c.id,url:c.url,...c.apiKey?{apiKey:c.apiKey}:{}}));if(data.models.length)setCatalog(makePicker(data.models.map(id=>({id,name:id}))));else fail(t('提供商没有返回模型。可手动添加。','The provider listed no models. Add them by hand.'));}catch(e){fail(e.message);}finally{work(false);}
+        if(error||c.clearKey||actions.blocked||!target)return;
+        work(true);fail('');try{const data=await request('models',post({id:c.id,url:c.url,configRevision:revision,useSavedKey:reuse,...c.apiKey?{apiKey:c.apiKey.trim()}:{}}));if(data.models.length)setCatalog({...makePicker(data.models.map(id=>({id}))),url:c.url});else fail(t('提供商没有返回模型。可手动添加。','The provider listed no models. Add them by hand.'));}catch(e){fail(e.message);}finally{work(false);}
       }
       function addModel() {
         const row = newModel({id:''});
         autofocusRows.add(row);
+        editor.toggle(rowKey(row));
         update({models:[...c.models,row]});
       }
       function editModel(row, patch) {
@@ -281,79 +384,166 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
         update({models:c.models.map(model=>model===row?next:model)});
       }
       const proposed=catalog?pickerState(catalog,c.models,newModel):null;
-      const keyLabel=t('API 密钥','API key');
-      const saved=c.hasKey&&!c.apiKey&&!c.endpointEdited;
-      const eye='M1.5 8C2.9 5.25 5.25 3.5 8 3.5C10.75 3.5 13.1 5.25 14.5 8C13.1 10.75 10.75 12.5 8 12.5C5.25 12.5 2.9 10.75 1.5 8Z';
-      return h('li',{className:'imn-card'},providerHeader({name:c.name||t('新连接','New connection'),custom:true,credential:c.hasKey,editing,toggle:()=>{reveal(false);toggle();},remove}),
-        editing&&h('div',{className:'imn-editor'},
-          h('div',{className:'imn-field'},h('label',{htmlFor:'imagen-key-'+c.id},keyLabel),h('div',{className:'imn-key','data-saved':saved},
-            h('input',{id:'imagen-key-'+c.id,className:'imn-input',type:c.apiKey&&revealed?'text':'password',autoComplete:'new-password',value:c.apiKey||'',placeholder:saved?(c.keyPreview||'••••••••'):c.hasKey&&c.endpointEdited?t('更换地址后请重新输入密钥','Re-enter the key for the new URL'):'',onChange:e=>{reveal(false);update({apiKey:e.target.value});}}),
-            !!c.apiKey&&h('button',{type:'button',className:'imn-key-toggle','aria-label':revealed?t('隐藏密钥','Hide key'):t('显示密钥','Show key'),'aria-pressed':revealed,onClick:()=>reveal(!revealed)},h('svg',{viewBox:'0 0 16 16',width:16,height:16,fill:'none',stroke:'currentColor',strokeWidth:1.3,strokeLinecap:'round','aria-hidden':true},h('path',{d:eye+(revealed?'M2.5 2.5L13.5 13.5':'M10 8A2 2 0 1 1 6 8A2 2 0 1 1 10 8Z')}))))),
-          h('details',{className:'imn-custom',open:customOpen,onToggle:e=>setCustomOpen(e.currentTarget.open)},h('summary',null,t('自定义设置','Custom settings')),h('div',{className:'imn-custom-body'},field(t('连接名称','Connection name'),c.name,name=>update({name})),field(t('API 基础地址（按服务商要求填写 /v1）','API base URL (include /v1 if required)'),c.url,url=>update({url,endpointEdited:true}),{placeholder:'https://api.example.com/v1'}),
-          h('section',{className:ms('modelCatalog')},h('div',{className:ms('modelListHead')},h('span',{className:ms('modelCatalogTitle')},t('模型目录','Model catalog')),button(busy?t('正在获取…','Asking the provider…'):t('获取模型','Fetch models'),discover,busy||!c.url,ms('linkButton'))),
-            discoveryDialog(catalog,setCatalog,proposed,false,()=>{update({models:proposed.rows});setCatalog(null);}),
-            c.models.length?h('div',{className:ms('modelList')},...c.models.map(m=>modelRow(m,p=>editModel(m,p),()=>update({models:c.models.filter(row=>row!==m)}),true,c.models,models=>update({models}),editor))):h('p',{className:ms('modelEmpty')},t('尚未添加模型。','No models added.')),
-            h('button',{type:'button',className:ms('addModelButton'),onClick:addModel},t('添加模型','Add model'),h(ui.IconPlusOutlineRegular,{size:14}))),err&&h('p',{role:'alert',className:ms('error')},err)))));
+      const fold=(label,open,change)=>h('button',{type:'button',className:ms('foldToggle'),'aria-expanded':open,onClick:()=>change(!open)},label,h(open?ui.IconChevronDownOutlineRegular:ui.IconChevronRightOutlineRegular,{size:14}));
+      function submit(event){
+        if(error)return focusInvalid(event,editor);
+        if(actions.invalid){setModelsOpen(true);return focusInvalid(event,editor,rowKey(actions.invalid));}
+        if(!target){setAdvanced(true);checkUrl(true);return focusInvalid(event,editor);}
+        return actions.submit();
+      }
+      return h('li',{className:'imn-card','data-open':editing||undefined},providerHeader({name:original?.name||c.name||t('新连接','New connection'),custom:true,credential:c.hasKey,pendingApproval:c.keyNeedsApproval,editing,toggle,remove,notice}),
+        editing&&h('div',{className:'imn-editor','data-footer-note':!!(actions.note||hint)||undefined},
+          keyInput,
+          c.clearKey&&h('p',{className:ms('notice')},t('保存以清除已保存的 API 密钥。','Apply to clear the saved API key.')),
+          h('section',{className:ms('modelCatalog')},h('div',{className:ms('modelListHead')},fold(t('模型','Models'),modelsOpen,setModelsOpen),
+            button(busy?t('正在获取…','Asking the provider…'):t('获取可用模型','Fetch available models'),discover,!!(busy||!target||error||c.clearKey||actions.blocked),ms('linkButton'))),
+            catalog?.url===c.url&&discoveryDialog(catalog,setCatalog,proposed,false,()=>{update({models:proposed.rows});setCatalog(null);setModelsOpen(true);}),
+            err&&h('p',{role:'alert',className:ms('error')},err),
+            modelsOpen&&h(R.Fragment,null,
+              c.models.length?h('div',{className:ms('modelList')},...c.models.map(m=>modelRow(m,p=>editModel(m,p),()=>update({models:c.models.filter(row=>row!==m)}),true,c.models,models=>update({models}),editor))):h('p',{className:ms('modelEmpty')},t('尚未添加模型。','No models added.')),
+              h('button',{type:'button',className:ms('addModelButton'),onClick:addModel},t('添加模型','Add model'),h(ui.IconPlusOutlineRegular,{size:14})))),
+          h('section',{className:ms('modelCatalog')},h('div',{className:ms('modelListHead')},fold(t('高级设置','Advanced settings'),advanced,setAdvanced)),
+            advanced&&h(R.Fragment,null,field(t('提供商显示名称','Provider display name'),c.name,name=>update({name})),
+              field(t('API 基础地址（按服务商要求填写 /v1）','API base URL (include /v1 if required)'),c.url,url=>update({url}),{placeholder:'https://api.example.com/v1','aria-invalid':!!urlError}),
+              urlError&&h('p',{className:ms('error')},urlError))),
+          editorFooter({...actions,submit,hint})));
     }
     function Settings(){
       const [editing,setEditing]=R.useState('');
+      const [creating,setCreating]=R.useState(false),[deleting,setDeleting]=R.useState(null),[savedId,announce]=R.useState('');
+      const [saving,setSaving]=R.useState(false);
       const editor=useRowEditor();
-      const [cfg,set]=R.useState(null),[folder,draftFolder]=R.useState(''),[catalog,discoveries]=R.useState(null);
+      const [latest,publish]=R.useState(null),[draft,setDraft]=R.useState(null),[catalog,discoveries]=R.useState(null);
       const [busy,work]=R.useState(false),[msg,notify]=R.useState('');
-      R.useEffect(()=>{let live=true;request('config').then(v=>{if(live){set(v);draftFolder(v.workflowFolder||'');}},e=>live&&notify(e.message));return()=>{live=false;};},[]);
+      const sync=R.useRef({version:0,saving:false,pending:false});
+      function accept(snapshot) {
+        const previous=sync.current.latest;
+        if(previous && previous.configRevision===snapshot.configRevision)return;
+        announce('');
+        sync.current.latest=inheritRowKeys(previous,snapshot);
+        publish(snapshot);
+      }
+      async function refresh(){
+        const state=sync.current;
+        if(state.saving){state.pending=true;return;}
+        const version=++state.version;
+        try {
+          const snapshot=await request('config');
+          if(version===state.version)accept(snapshot);
+        } catch(error){if(version===state.version)notify(error.message);}
+      }
+      R.useEffect(()=>{
+        const events=typeof EventSource==='function'?new EventSource(base+'config-events'):null;
+        if(events) events.onopen=events.onmessage=refresh;
+        void refresh();
+        return ()=>{
+          sync.current.version++;
+          sync.current.pending=false;
+          if(events){events.onopen=events.onmessage=null;events.close();}
+        };
+      },[]);
+      const cfg=draft??latest;
       if(!cfg)return h('p',{role:'status'},msg||t('正在读取配置…','Loading settings…'));
+      const conflict=draft && draft.configRevision!==latest.configRevision;
+      const folder=cfg.folderInput??cfg.workflowFolder??'';
+      const set=change=>{notify('');setDraft(current=>change(current??latest));};
       const update=(key,value)=>set(c=>({...c,[key]:value}));
       const patch=(key,id,value)=>set(c=>({...c,[key]:patchRow(c[key],id,value)}));
       const drop=(key,id)=>set(c=>({...c,[key]:c[key].filter(row=>row.id!==id)}));
       async function discover(){
         work(true);notify('');try{
           const target=folder.trim();const {workflows}=await request('workflows',post({folder:target}));
-          discoveries({...makePicker(workflows),target});
+          discoveries({...makePicker(workflows),target,revision:cfg.configRevision});
         }catch(e){notify(e.message);}finally{work(false);}
       }
       const flowDraft=catalog?pickerState(catalog,cfg.workflows.filter(w=>!w.path||catalog.target===cfg.workflowFolder),entry=>({...entry,resolutions:[1024],resolutionEnabled:entry.format!=='api'})):[];
       function acceptFlow(){
-        set(c=>({...c,workflowFolder:catalog.target,workflows:flowDraft.rows}));draftFolder(catalog.target);discoveries(null);
+        set(c=>({...c,workflowFolder:catalog.target,folderInput:catalog.target,workflows:flowDraft.rows}));discoveries(null);
       }
-      const invalidRow = [...cfg.workflows,...cfg.connections.flatMap(c=>c.models)].find(row=>{
+      const flows=editing==='@workflows';
+      const active=cfg.connections.find(c=>c.id===editing);
+      const invalidRow = (flows?cfg.workflows:active?.models??[]).find(row=>{
         const levels = levelsOf(row);
-        return !levels.length || levels.some((_,i)=>levelError(levels,i));
+        return !levels.length || levels.some((_,i)=>levelError(levels,i)) || (!flows && modelIdError(row,active.models));
       });
-      const invalidProvider = cfg.connections.find(c=>c.models.some(row=>modelIdError(row,c.models)));
-      const invalidMessage = invalidProvider ? t('请检查模型 ID：','Check model IDs for ') + invalidProvider.name : invalidRow ? t('请检查分辨率档位：','Check resolution presets for ') + (invalidRow.name || invalidRow.id) : '';
-      const numericRow = row => row.resolutions ? {...row,resolutions:row.resolutions.map(Number)} : row;
-      async function save(){if(invalidRow||invalidProvider)return;notify('');work(true);try{
-        const clean={...cfg,workflowFolder:folder.trim(),workflows:cfg.workflows.map(numericRow),connections:cfg.connections.map(({hasKey,keyPreview,endpointEdited,apiKey,...c})=>({...c,models:c.models.map(row=>({...numericRow(row),id:row.id.trim()})),...apiKey?{apiKey}:{}}))};
-        const saved=await request('config',post(clean));
-        set({...saved,connections:saved.connections.map(({apiKey,...c})=>c)});draftFolder(saved.workflowFolder||'');notify(t('配置已保存','Settings saved'));for(const refresh of selectionListeners)void refresh();
-      }catch(e){notify(e.message);}finally{work(false);}}
       const folderChanged=folder.trim()!==(cfg.workflowFolder||'');
-      const toggle=id=>setEditing(current=>current===id?'':id);
+      const blocked=!!conflict||(flows&&folderChanged&&cfg.workflows.some(w=>w.path));
+      const numericRow = row => row.resolutions ? {...row,resolutions:row.resolutions.map(Number)} : row;
+      function open(id=''){
+        setDraft(null);discoveries(null);setCreating(false);setEditing(id);notify('');announce('');setDeleting(null);
+      }
+      async function save(remove=false){
+        const state=sync.current;
+        if(state.saving||busy||conflict||(!remove&&(blocked||invalidRow||active&&keyFailure(active))))return;
+        if(remove&&deleting.revision!==latest.configRevision)return;
+        notify('');setSaving(true);
+        state.saving=true;
+        state.version++;
+        try{
+          // Deletion commits against the saved snapshot, never against an open draft.
+          const clean={...latest};
+          if(!remove&&flows){clean.workflowFolder=folder.trim();clean.workflows=cfg.workflows.map(numericRow);}
+          const rows=remove?latest.connections.filter(row=>row.id!==deleting.id):cfg.connections;
+          clean.connections=rows.map(({hasKey,keyPreview,keyWritable,keyNeedsApproval,apiKey,clearKey,...c})=>({
+            ...c,models:c.models.map(row=>({...numericRow(row),id:row.id.trim()})),
+            ...(!remove&&c.id===editing&&(apiKey?{apiKey:apiKey.trim()}:clearKey?{clearKey:true}:keyNeedsApproval?{useSavedKey:true}:{}))
+          }));
+          const saved=await request('config',post(clean));
+          state.latest=inheritRowKeys(cfg,{...saved,connections:saved.connections.map(({apiKey,clearKey,useSavedKey,...c})=>c)});
+          publish(state.latest);open();
+          if(!remove)announce(editing);
+          for(const listener of selectionListeners)void listener();
+        }catch(e){
+          if(e.status===409)state.pending=true;
+          notify(e.message);
+        }finally{
+          setSaving(false);state.saving=false;
+          if(state.pending){state.pending=false;void refresh();}
+        }
+      }
       function addConnection(){
         const id=crypto.randomUUID();
-        update('connections',[...cfg.connections,{id,name:'',url:'',models:[]}]);
-        setEditing(id);
+        open(id);setCreating(true);
+        setDraft({...latest,connections:[...latest.connections,{id,name:'',url:'',models:[]}]});
       }
-      return h('section',{className:'imn imn-settings'},sheet(),h('fieldset',{disabled:busy},
+      const actions={saving,creating,blocked,cancel:()=>open(),invalid:invalidRow,submit:()=>save(),
+        note:conflict?t('配置已更新，请在页首处理草稿。','Settings changed. Review your draft at the top of the page.'):deleting?'':msg};
+      const savedNotice=(id,name)=>savedId===id?t(`已保存 ${name}。`,`Saved ${name}.`):'';
+      const closeDelete=()=>{if(!saving){setDeleting(null);notify('');}};
+      const staleDelete=deleting&&deleting.revision!==latest.configRevision;
+      return h('section',{className:'imn imn-settings'},sheet(),h('fieldset',{disabled:busy||saving},
         h('h3',null,t('模型','Models')),
         h('p',{className:'imn-intro'},t('管理生图模型和 ComfyUI 工作流，以及各自支持的分辨率。','Manage image models, ComfyUI workflows and their supported resolutions.')),
+        conflict&&h('div',{className:'imn-inline',role:'alert'},
+          h('span',null,t('配置已在别处更新。当前保留了你的草稿，请先复制需要保留的内容。','Settings changed elsewhere. Copy any edits you want to keep before reloading.')),
+          button(t('放弃草稿并重新加载','Discard draft and reload'),()=>open())),
         h('ul',{className:'imn-providers'},
-          ...cfg.connections.map(c=>h(Connection,{key:c.id,c,editing:editing===c.id,toggle:()=>toggle(c.id),update:p=>patch('connections',c.id,p),remove:()=>drop('connections',c.id)})),
-          h('li',{className:'imn-card'},providerHeader({name:'ComfyUI',editing:editing==='workflows',toggle:()=>toggle('workflows')}),
-            editing==='workflows'&&h('div',{className:'imn-editor'},field(t('ComfyUI 安装目录或工作流目录','ComfyUI installation or workflow folder'),folder,draftFolder),
+          ...cfg.connections.map(c=>{
+            const original=latest.connections.find(row=>row.id===c.id),editingRow=editing===c.id;
+            return h(Connection,{key:c.id+':'+editingRow,c,original,revision:cfg.configRevision,editing:editingRow,actions,
+              notice:savedNotice(c.id,c.name||c.id),toggle:()=>open(c.id),update:p=>patch('connections',c.id,p),
+              remove:original&&!conflict&&(!draft||editingRow)?()=>{notify('');setDeleting({id:c.id,name:original.name||c.id,revision:cfg.configRevision});}:undefined});
+          }),
+          h('li',{className:'imn-card','data-open':flows||undefined},providerHeader({name:'ComfyUI',editing:flows,toggle:()=>open('@workflows'),notice:savedNotice('@workflows','ComfyUI')}),
+            flows&&h('div',{className:'imn-editor','data-footer-note':!!actions.note||undefined},field(t('ComfyUI 安装目录或工作流目录','ComfyUI installation or workflow folder'),folder,value=>update('folderInput',value)),
               folderChanged&&cfg.workflows.some(w=>w.path)&&h('small',null,t('获取新目录将替换原目录的工作流选择。','Fetching a new folder replaces workflow selections from the previous folder.')),
               h('section',{className:ms('modelCatalog')},h('div',{className:ms('modelListHead')},h('span',{className:ms('modelCatalogTitle')},t('工作流','Workflows')),button(t('获取工作流','Fetch workflows'),discover,busy||!folder.trim(),ms('linkButton'))),
-                discoveryDialog(catalog,discoveries,flowDraft,true,acceptFlow),
-                h('div',{className:ms('modelList')},...cfg.workflows.map(w=>modelRow(w,p=>patch('workflows',w.id,p),()=>drop('workflows',w.id),false,cfg.workflows,rows=>update('workflows',rows),editor))))))), 
-        button(t('添加提供商','Add provider'),addConnection,false,'imn-add-provider'),
-        h('div',{className:'imn-editor-actions'},h('p',{role:'status'},invalidMessage||msg),
-          button(t('保存配置','Save settings'),save,busy||!!invalidRow||!!invalidProvider||(folderChanged&&cfg.workflows.some(w=>w.path)),'imn-primary'))));
+                catalog?.revision===cfg.configRevision&&discoveryDialog(catalog,discoveries,flowDraft,true,acceptFlow),
+                h('div',{className:ms('modelList')},...cfg.workflows.map(w=>modelRow(w,p=>patch('workflows',w.id,p),()=>drop('workflows',w.id),false,cfg.workflows,rows=>update('workflows',rows),editor)))),
+              editorFooter({...actions,submit:event=>invalidRow?focusInvalid(event,editor,invalidRow.id):save()})))),
+        !creating&&button(t('添加提供商','Add provider'),addConnection,false,'imn-add-provider'),
+        !editing&&!deleting&&msg&&h('p',{role:'alert',className:ms('error')},msg)),
+        deleting&&h(ui.Modal,{open:true,onClose:closeDelete,closeLabel:t('关闭','Close'),title:t(`删除 ${deleting.name}？`,`Delete ${deleting.name}?`),
+          description:t(`删除 ${deleting.name} 会移除其配置和存储的 API 密钥。`,`Deleting ${deleting.name} removes its configuration and stored API key.`),
+          footer:h(R.Fragment,null,h(ui.Button,{variant:'outline',disabled:saving,onClick:closeDelete},t('取消','Cancel')),
+            h(ui.Button,{disabled:saving||staleDelete,onClick:()=>save(true)},t('删除 ','Delete ')+deleting.name))},
+          (msg||staleDelete)&&h('p',{role:'alert',className:ms('error')},staleDelete?t('配置已更新，请关闭后重试。','Settings changed. Close and try again.'):msg)));
     }
     // @include tool-views.js
     const {GenerateView,TaskView} = createImagenToolViews({R,t,glyph,base,request,post,query,sheet});
     const slot=(name,props,view)=>ctx.slots.inject(name,()=>ctx.slots.register({name,...props},view));
     slot('conversation.input.right',{id:'imagen',order:120,inject:sessionId=>({sessionId})},Composer);
-    slot('plugins.bundle.config',{key:pkg},Settings);
+    slot('plugins.bundle.config',{key:pkg,id:'imagen-settings'},Settings);
     slot('tool.call.toolview',{key:'imagen_generate',inject:sessionId=>({sessionId})},GenerateView);
     slot('tool.call.toolview',{key:'imagen_task',inject:sessionId=>({sessionId})},TaskView);
   }};

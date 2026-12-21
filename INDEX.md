@@ -2,8 +2,8 @@
 
 - [README](README.md) covers installation, configuration, and use in a conversation.
 - [Host entry](index.js) registers the skills, providers and HTTP routes.
-- [Configuration](host/config.mjs) manages credentials and session selections.
-- [Host API](host/api.mjs) serves the picker catalog and streams workflow selection updates to the composer.
+- [Configuration](host/config.mjs) reconciles profile reloads, settings revisions, credentials and session selections. [Tests](host/config.test.mjs) cover reloads and stale writes.
+- [Host API](host/api.mjs) serves the picker catalog and streams configuration and selection changes to open views.
 - [Tools](host/tools.mjs) controls skill-based access, task ownership and image delivery.
 - [Image references](host/references.mjs) resolves attachment IDs, SHA-256 prefixes and previously issued Focus labels from the conversation history. [Tests](host/references.test.mjs) cover collisions and folded images.
 - [Tasks](host/tasks.mjs) validates completed tool results and background notices when restoring images and GIFs. [Tool tests](host/tools.test.mjs) cover delivery and reuse.
@@ -16,7 +16,7 @@
 - [Provider adapters](providers/generate.mjs) submit OpenAI-compatible requests and ComfyUI jobs.
 - [ComfyUI node lookup](providers/comfy-nodes.mjs) searches and summarizes installed node definitions.
 - [Client bundle](client/index.js) is the generated browser entry; edit [its plugin source](client/plugin.js).
-- [Composer model menu](client/model-select.js) and [settings styles](client/model-settings.css) adapt the licensed DSH rc.5 controls.
+- [Composer model menu](client/model-select.js) and [settings styles](client/model-settings.css) adapt DSH controls. [Client tests](client/index.test.mjs) cover live drafts and model rows.
 - [Tool views](client/tool-views.js) present generated media, task status and GIF samples; [their styles](client/tool-views.css) match the conversation tool rows.
 - [Client build script](scripts/build-client.mjs) assembles the entry and synchronizes the preview.
 - [Generation skill](skills/imagen/SKILL.md) and [workflow skill](skills/imagen-workflow/SKILL.md) contain the model-facing instructions.
