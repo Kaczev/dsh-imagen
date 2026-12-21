@@ -25,7 +25,9 @@ button.imn-tool-row{cursor:pointer}
 .imn-tool-title,.imn-tool-summary{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .imn-tool-summary{min-width:0}
 .imn-tool-arrow{display:flex;align-items:center;flex:none;margin-inline-start:4px}
-.imn-tool-head[data-error] .imn-tool-summary{color:var(--dsw-alias-state-error-primary)}
+.imn-tool-head[data-error] .imn-tool-summary,.imn-tool-error{color:var(--dsw-alias-state-error-primary)}
+.imn-tool-head[data-warning] .imn-tool-summary,.imn-tool-warning{color:var(--dsw-alias-state-warn-primary)}
+.imn-tool-warning{margin:4px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5}
 .imn-tool-action,.imn-tool-viewerButton{
   display:inline-flex;align-items:center;justify-content:center;gap:4px;flex:none;min-height:24px;
   max-width:100%;padding:0 6px;border:0;border-radius:var(--dsw-radius-sm,6px);

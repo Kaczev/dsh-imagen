@@ -42,6 +42,7 @@ function summary(t) {
   return JSON.stringify({
     task_id:t.task_id, status:t.status,
     ...(t.output_type && {output_type:t.output_type}),
+    ...(t.warning && {warning:t.warning}),
     ...(t.error && {error:t.error}),
     ...(t.imageIds && {images:t.imageIds}),
     ...(t.frames ? {frames:t.frames.length} : t.animations?.length && {images_are:'first_frames'}),
@@ -63,6 +64,7 @@ const output = {
     return content;
   },
   presentationMeta: (_, t) => ({task_id:t.task_id,status:t.status,session_id:t.session_id,images:t.images,
+    ...(t.warning && {warning:t.warning}),
     ...(t.animations?.length && {animations:t.animations}), ...(t.frames && {frames:t.frames})}),
 };
 function presentResult(_, result) {
@@ -225,6 +227,7 @@ export function installTools(ctx,{getSelection,workflowHasActiveTrigger=()=>fals
       task_id:t.task_id,status:t.status,session_id:sessionId(agent),images,
       ...(t.animations?.length && {animations:t.animations}),
       ...(t.output_type && {output_type:t.output_type}),
+      ...(t.warning && {warning:t.warning}),
       ...(t.error && {error:t.error}),
       vision:visible,...(imageIds && {imageIds}),
     };

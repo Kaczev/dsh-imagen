@@ -7,13 +7,13 @@ const sharpOptions = { failOn: 'warning', limitInputPixels: MAX_PIXELS };
 let sharpModule;
 const loadSharp = () => sharpModule ??= import('sharp').then(module => module.default);
 
-export async function readBoundedBytes(chunks, limit, signal) {
+export async function readBoundedBytes(chunks, limit, signal, label = 'GIF data') {
   signal?.throwIfAborted();
   const parts = [];
   let size = 0;
   for await (const chunk of chunks) {
     signal?.throwIfAborted();
-    if (chunk.byteLength > limit - size) throw Error('GIF data exceeds the byte limit.');
+    if (chunk.byteLength > limit - size) throw Error(`${label} exceeds the byte limit.`);
     if (!chunk.byteLength) continue;
     parts.push(chunk);
     size += chunk.byteLength;
@@ -163,22 +163,9 @@ export async function sampleAnimation(attachments, animation, signal) {
   return indices.map((frameIndex, i) => ({ attachment: refs[i], timeMs: times[frameIndex], frameIndex }));
 }
 
-export async function saveAnimations(attachments, items, signal) {
-  const previews = [], records = [];
-  for (const [i, data] of items.entries()) {
-    const {frameCount, durationMs} = await inspectGif(data, signal);
-    const name = `imagen-${i + 1}`;
-    previews.push(await frameImage(data, 0, `${name}.png`, signal));
-    records.push({ name: `${name}.gif`, frameCount, durationMs });
-  }
-  signal?.throwIfAborted();
-  const images = await attachments.saveImages(previews);
-  const animations = [];
-  for (const [i, {name, frameCount, durationMs}] of records.entries()) {
-    signal?.throwIfAborted();
-    const file = await attachments.saveFile({ data: items[i], name });
-    animations.push({ file, frameCount, durationMs });
-  }
-  signal?.throwIfAborted();
-  return { images, animations };
+export async function prepareAnimation(data, index, signal) {
+  const {frameCount, durationMs} = await inspectGif(data, signal);
+  const name = `imagen-${index + 1}`;
+  const preview = await frameImage(data, 0, `${name}.png`, signal);
+  return { preview, original:{data, name:`${name}.gif`}, frameCount, durationMs };
 }

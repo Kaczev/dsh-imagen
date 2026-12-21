@@ -504,6 +504,32 @@ test('four stills are numbered and the viewer downloads only the selected image'
   view().props.onCancel({preventDefault(){}});assert.equal(component(render(),'Viewer'),undefined);
 });
 
+test('partial outputs show a warning alongside downloadable images; failures have no gallery',()=>{
+  const app=harness(noRequest),warning={expected_count:2,returned_count:1,saved_count:1,
+    size_mismatches:[{image:1,expected:'1024x1024',actual:'768x512'}],issues:['Provider: incomplete']};
+  const task={task_id:'partial',status:'completed',images:[{attachmentId:'i',name:'saved.png'}],warning};
+  const render=renderTool(app,'imagen_generate',asCall(task));
+  assert.equal(summaryOf(app,render()),'Partial success · 1 image');
+  const head=child(app,render(),'Row');
+  assert.equal(head.props['data-warning'],true);
+  assert.equal(head.props['data-error'],undefined);
+  assert.match(textNodes(render(),'p')[0],/Requested 2, received 1, kept 1.*768x512.*1024x1024.*incomplete/s);
+  nodes(child(app,render(),'Tile'),'button')[0].props.onClick(opener);
+  assert.equal(nodes(child(app,render(),'Viewer'),'a')[0].props.download,'saved.png');
+  component(render(),'Row').props.toggle();
+  assert.equal(component(render(),'Tile'),undefined);
+  assert.equal(textNodes(render(),'p').length,0);
+  const query=renderTool(app,'imagen_task',asCall(task));
+  assert.equal(summaryOf(app,query()),'Partial success · 1 image');
+  component(query(),'Row').props.toggle();
+  assert.match(textNodes(query(),'p')[0],/incomplete/);
+  const failed=renderTool(app,'imagen_generate',asCall({task_id:'bad',status:'failed',error:'No data'}));
+  assert.equal(child(app,failed(),'Row').props['data-error'],true);
+  assert.equal(component(failed(),'Tile'),undefined);
+  component(failed(),'Row').props.toggle();
+  assert.equal(textNodes(failed(),'p')[0],'No data');
+});
+
 test('query locates an existing result without rendering media and cancel is only a receipt',()=>{
   const app=harness(noRequest),task={...gifTask};
   const queryView=renderTool(app,'imagen_task',asCall(task,{action:'get'}));

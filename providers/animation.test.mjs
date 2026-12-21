@@ -60,6 +60,7 @@ test('GIF generation requests opt-in auto size, keeps verbatim bytes and returns
   const result = await generate(selection, {type:'gif', prompt:'Move'}, {signal}, attachments);
   assert.equal(fetch.mock.callCount(), 1);
   assert.equal(result.images.length, 1);
+  assert.equal(result.warning, undefined);
   assert.equal(result.images[0].mediaType, 'image/png');
   assert.deepEqual(await pixel(images.get(result.images[0].attachmentId)), colors[0]);
   const file = { attachmentId: 'file-0', name:'imagen-1.gif', bytes:gif.length };
@@ -100,7 +101,7 @@ test('GIF edits send still references and sample frame timing from stored GIFs r
   await assert.rejects(sampleAnimation(attachments, {...animation,durationMs:0}, signal), /metadata does not match/);
 });
 
-test('GIF override sizes are honored and mismatched output does not save anything', async t => {
+test('GIF override sizes are honored and valid GIFs survive invalid or missing siblings', async t => {
   const {attachments, files, images} = storage();
   const replies = [payload(encoded(gif), encoded(png)), payload(encoded(gif), encoded(gif.subarray(0, -1))), payload(encoded(gif))];
   t.mock.method(globalThis, 'fetch', async (url, req) => {
@@ -108,11 +109,19 @@ test('GIF override sizes are honored and mismatched output does not save anythin
     return replies.shift();
   });
   const run = () => generate(selection, {type:'gif', count:2, prompt:'Move', resolution:320}, {}, attachments);
-  await assert.rejects(run(), /Expected GIF/);
-  await assert.rejects(run(), /truncated GIF/);
-  await assert.rejects(run(), /unexpected image count/);
-  assert.equal(images.size, 0);
-  assert.equal(files.size, 0);
+  for (const error of [/Expected GIF/, /truncated GIF/, null]) {
+    const result = await run();
+    assert.equal(result.images.length, 1);
+    assert.equal(result.animations.length, 1);
+    assert.deepEqual(files.get(result.animations[0].file.attachmentId), gif);
+    assert.equal(result.warning.expected_count, 2);
+    assert.equal(result.warning.returned_count, error ? 2 : 1);
+    assert.equal(result.warning.saved_count, 1);
+    assert.deepEqual(result.warning.size_mismatches, [{image:1,expected:'320x320',actual:'1x1'}]);
+    if (error) assert.match(result.warning.issues[0], error);
+  }
+  assert.equal(images.size, 3);
+  assert.equal(files.size, 3);
 });
 
 test('attachment validation enforces byte, frame and decode limits and propagates cancellation', async () => {

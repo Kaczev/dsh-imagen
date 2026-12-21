@@ -14,6 +14,7 @@
 - [LoRA trigger detection](providers/lora.mjs) locates the active public trigger widget in saved ComfyUI canvases.
 - [Canvas compiler](providers/canvas.mjs) resolves subgraphs, positive prompts and resolution controls from installed node definitions.
 - [Provider adapters](providers/generate.mjs) submit OpenAI-compatible requests and ComfyUI jobs.
+- [Output collection](providers/outputs.mjs) keeps usable attachments and reports sanitized provider errors, count and size differences.
 - [ComfyUI node lookup](providers/comfy-nodes.mjs) searches and summarizes installed node definitions.
 - [Client bundle](client/index.js) is the generated browser entry; edit [its plugin source](client/plugin.js).
 - [Composer model menu](client/model-select.js) and [settings styles](client/model-settings.css) adapt DSH controls. [Client tests](client/index.test.mjs) cover live drafts and model rows.

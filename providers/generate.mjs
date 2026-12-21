@@ -1,5 +1,6 @@
 import { randomInt, randomUUID } from 'node:crypto';
-import { MAX_GIF_BYTES, readBoundedBytes, saveAnimations } from '../host/animation.mjs';
+import { MAX_GIF_BYTES, readBoundedBytes } from '../host/animation.mjs';
+import { collectOutputs, providerIssue, readOutputs } from './outputs.mjs';
 import { loadWorkflowFile, validateWorkflowGraph } from '../host/workflows.mjs';
 import { activeTrigger } from './lora.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -9,24 +10,27 @@ export function endpoint(value) {
   if (!['http:', 'https:'].includes(u.protocol) || u.username || u.password || u.search || u.hash) throw Error('Enter an HTTP(S) base URL without credentials, query or fragment.');
   return u.href.replace(/\/+$/, '');
 }
-async function request(url, init = {}, fallback) {
+async function request(url, init = {}, fallback, readGeneration) {
   const r = await fetch(url, { redirect: 'error', ...init });
+  const result = readGeneration && await readGeneration(r, new URL(url).pathname);
   if (!r.ok) {
-    await r.body?.cancel().catch(() => {});
-    const message = `Provider returned HTTP ${r.status} for ${new URL(url).pathname}.`;
+    // An error response with output is already a submitted job. Never resubmit it.
+    if (result?.items.length) return result;
+    if (!readGeneration) await r.body?.cancel().catch(() => {});
+    const message = result ? result.issue : `Provider returned HTTP ${r.status} for ${new URL(url).pathname}.`;
     if (!fallback || ![403, 404, 405].includes(r.status)) throw Error(message);
-    try { return await request(fallback, init); }
+    try { return await request(fallback, init, undefined, readGeneration); }
     catch (error) {
       init.signal?.throwIfAborted();
       throw Error(`${message} ${error.message}`, {cause:error});
     }
   }
-  return r;
+  return result ?? r;
 }
-function apiRequest(url, path, init) {
+function apiRequest(url, path, init, readGeneration) {
   const base = endpoint(url);
   // Keep explicit prefixes and credential bindings intact. Only bare origins are ambiguous.
-  return request(base + path, init, new URL(base).pathname === '/' ? `${base}/v1${path}` : undefined);
+  return request(base + path, init, new URL(base).pathname === '/' ? `${base}/v1${path}` : undefined, readGeneration);
 }
 const auth = key => key ? { Authorization: `Bearer ${key}` } : {};
 export async function listModels(url, key) {
@@ -95,24 +99,27 @@ async function apiGenerate(s, a, { signal }, attachments) {
     headers['Content-Type'] = 'application/json';
     body = JSON.stringify(args);
   }
-  const response = await apiRequest(s.url, `/images/${route}`, { method:'POST', headers, body, signal });
-  const payload = gif && response.body
-    ? JSON.parse((await readBoundedBytes(response.body, n * MAX_GIF_BASE64 + 1024 * 1024, signal)).toString('utf8'))
-    : await response.json();
-  if (!Array.isArray(payload?.data) || payload.data.length !== n) throw Error('Provider returned an unexpected image count.');
-  if (gif) {
-    const items = [];
-    for (const item of payload.data) items.push(await gifBytes(item, signal));
-    return saveAnimations(attachments, items, signal);
-  }
-  const images = await Promise.all(payload.data.map(async (item,i) => {
+  const maxBytes = (gif ? n * MAX_GIF_BASE64 : 2 * (attachments.imageLimits?.maxMessageImageBytes ?? 64 * 1024 * 1024)) + 1024 * 1024;
+  const {items, issue} = await apiRequest(s.url, `/images/${route}`, { method:'POST', headers, body, signal },
+    (response, path) => readOutputs(response, path, {signal, apiKey:s.apiKey, count:n, maxBytes}));
+  const outputs = collectOutputs({attachments, signal, count:n, size:args.size, gif, apiKey:s.apiKey});
+  outputs.report(issue);
+  await outputs.add(items, async (item,i) => {
+    const encoded = typeof item?.b64_json === 'string' && item.b64_json.length > 0;
+    if (!encoded && !(typeof item?.url === 'string' && /^https?:\/\//i.test(item.url))) {
+      throw Error(providerIssue(item, s.apiKey, true) || 'Provider returned no image data.');
+    }
+    if (item.error) outputs.report(`Output ${i+1}: ${providerIssue(item, s.apiKey)}`);
+    if (gif) return gifBytes(encoded ? item : {url:item.url}, signal);
     let data;
-    if (typeof item.b64_json === 'string') data = Buffer.from(item.b64_json,'base64');
-    else if (typeof item.url === 'string' && /^https?:\/\//i.test(item.url)) data = Buffer.from(await (await request(item.url,{signal})).arrayBuffer());
-    else throw Error('Provider returned no image data.');
+    if (encoded) data = Buffer.from(item.b64_json,'base64');
+    else {
+      const download = await request(item.url,{signal});
+      data = await readBoundedBytes(download.body, attachments.imageLimits?.maxImageBytes ?? 64 * 1024 * 1024, signal, 'Image');
+    }
     return asImage(data,i);
-  }));
-  return attachments.saveImages(images);
+  });
+  return outputs.finish();
 }
 function asImage(data,i) {
   const hex = data.subarray(0,8).toString('hex');
@@ -259,18 +266,20 @@ export async function prepareWorkflow(s, a, signal) {
     bind(graph, bindings.ratio, bindings.ratioValues[ratio]);
     // ComfyUI's ResolutionSelector uses 1024² pixels per megapixel and applies its own multiple.
     bind(graph, bindings.megapixels, width * height / (1024 ** 2));
+    compiled.size = `${width}x${height}`;
   } else {
     if (!bindings.width || !bindings.height) throw Error('Cannot identify the workflow’s resolution controls.');
     const ratio = a.aspect_ratio === undefined ? `${saved(bindings.width)}:${saved(bindings.height)}` : a.aspect_ratio;
     const [width, height] = pixels(edge, ratio);
     bind(graph, bindings.width, width);
     bind(graph, bindings.height, height);
+    compiled.size = `${width}x${height}`;
   }
   return compiled;
 }
 async function comfyGenerate(s,a,{signal,onProgress},attachments) {
   const base = endpoint(s.url);
-  const {graph,bindings} = await prepareWorkflow(s,a,signal);
+  const {graph,bindings,size} = await prepareWorkflow(s,a,signal);
   const slots = bindings.images || [];
   if ((a.images || []).length > slots.length) throw Error('Too many workflow input images.');
   for (const [i,ref] of (a.images || []).entries()) {
@@ -280,8 +289,8 @@ async function comfyGenerate(s,a,{signal,onProgress},attachments) {
     const uploaded = await (await request(`${base}/upload/image`,{method:'POST',body:form,signal})).json();
     bind(graph,slots[i],[uploaded.subfolder,uploaded.name].filter(Boolean).join('/'));
   }
-  const images = [];
-  while (images.length < a.count) {
+  const outputs = collectOutputs({attachments, signal, count:a.count, size});
+  async function submitBatch() {
     signal.throwIfAborted();
     if (bindings.seed) bind(graph,bindings.seed,randomInt(2**46));
     const submit = await request(`${base}/prompt`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({prompt:graph,client_id:randomUUID()}),signal});
@@ -291,20 +300,21 @@ async function comfyGenerate(s,a,{signal,onProgress},attachments) {
       for (;;) {
         const history = await (await request(`${base}/history/${encodeURIComponent(id)}`,{signal})).json();
         const row = history[id];
-        if (row?.status?.status_str === 'error') throw Error('ComfyUI workflow execution failed.');
-        if (row?.status?.completed) {
+        const failed = row?.status?.status_str === 'error';
+        if (failed || row?.status?.completed) {
           const returned = Object.values(row.outputs || {}).flatMap(x => x.images || []);
           let files = returned.filter(file => file.type === 'output');
           if (!files.length) files = returned.filter(file => file.type === 'temp');
-          if (!files.length) throw Error('ComfyUI completed without a saved or preview image.');
-          for (const file of files.slice(0,a.count-images.length)) {
+          await outputs.add(files, async (file, index) => {
             const params = new URLSearchParams({filename:file.filename,subfolder:file.subfolder || '',type:file.type});
             const bytes = Buffer.from(await (await request(`${base}/view?${params}`,{signal})).arrayBuffer());
-            const image = asImage(bytes,images.length);
+            const image = asImage(bytes,index);
             if (image.mediaType === 'image/gif') throw Error('GIF output is only supported by OpenAI-compatible models.');
-            images.push(image);
-          }
-          onProgress?.(`${images.length}/${a.count}`);
+            return image;
+          });
+          if (failed) throw Error('ComfyUI workflow execution failed.');
+          if (!files.length) throw Error('ComfyUI completed without a saved or preview image.');
+          onProgress?.(`${outputs.received}/${a.count}`);
           break;
         }
         await delay(1000,undefined,{signal});
@@ -314,7 +324,13 @@ async function comfyGenerate(s,a,{signal,onProgress},attachments) {
       throw error;
     }
   }
-  return attachments.saveImages(images);
+  try {
+    while (outputs.received < a.count) await submitBatch();
+  } catch (error) {
+    signal.throwIfAborted();
+    outputs.report(error.message);
+  }
+  return outputs.finish();
 }
 export function generate(selection,args,options,attachments) {
   if (selection.kind === 'comfy' && args.type === 'gif') return Promise.reject(Error('GIF output is only supported by OpenAI-compatible models.'));

@@ -157,12 +157,26 @@ function createImagenToolViews({R, t, glyph, base, request, post, query, sheet})
     return gif ? t(`${count} 个 GIF`,`${count} GIF${count===1?'':'s'}`) : t(`${count} 张`,`${count} image${count===1?'':'s'}`);
   }
 
-  function Row({title,leading,summary,expanded,controls,toggle,action,rowRef,error}) {
+  function warningText(warning) {
+    if (!warning) return '';
+    const {expected_count:expected, returned_count:received, saved_count:saved} = warning;
+    const lines = [];
+    if ([expected,received,saved].every(Number.isSafeInteger)) {
+      lines.push(t(`请求 ${expected} 张，返回 ${received} 张，已保留 ${saved} 张。`,`Requested ${expected}, received ${received}, kept ${saved}.`));
+    }
+    for (const item of array(warning.size_mismatches)) {
+      if (!Number.isSafeInteger(item?.image) || !string(item.expected) || !string(item.actual)) continue;
+      lines.push(t(`第 ${item.image} 张尺寸为 ${item.actual}，请求的是 ${item.expected}。`,`Image ${item.image}: received ${item.actual}, requested ${item.expected}.`));
+    }
+    return [...lines,...array(warning.issues).filter(string)].join('\n');
+  }
+
+  function Row({title,leading,summary,expanded,controls,toggle,action,rowRef,error,warning}) {
     const content = [h('span',{key:'icon',className:'imn-tool-leading'},icon(leading)),h('span',{key:'title',className:'imn-tool-title'},title),
       summary && h('span',{key:'dot',className:'imn-tool-dot','aria-hidden':true}),
       summary && h('span',{key:'summary',className:'imn-tool-summary'},summary),
       toggle && h('span',{key:'arrow',className:'imn-tool-arrow'},icon(expanded?'down':'right',14))];
-    return h('div',{className:'imn-tool-head','data-error':error||undefined},
+    return h('div',{className:'imn-tool-head','data-error':error||undefined,'data-warning':warning||undefined},
       toggle ? h('button',{ref:rowRef,type:'button',className:'imn-tool-row','aria-expanded':expanded,'aria-controls':controls,onClick:toggle},...content)
         : h('div',{ref:rowRef,className:'imn-tool-row',tabIndex:-1},...content),action,
       h('span',{className:'imn-tool-live',role:'status'},summary ? `${title}: ${summary}` : ''));
@@ -323,7 +337,8 @@ function createImagenToolViews({R, t, glyph, base, request, post, query, sheet})
     const why = foreign ? t('任务属于另一个会话。','Task belongs to another session.') : string(task.error) || failure || state.issue?.message;
     const failed = foreign || status === 'failed' || !!block?.isError || !!state.issue;
     const goodFrames = !failed && frames.length > 0;
-    const hasDetails = failed && !!why || goodFrames;
+    const warning = !failed && status === 'completed' && ['generate','get'].includes(action) ? warningText(task.warning) : '';
+    const hasDetails = failed && !!why || goodFrames || (!!warning && !hasAssets);
     const expandAssets = hasAssets && !folded;
     const heading = action === 'generate' ? (gif ? t('生成 GIF','Generate GIF') : t('生成图片','Generate images'))
       : action === 'frames' ? t('抽取 GIF 帧','Sample GIF frames') : action === 'cancel' ? t('取消任务','Cancel task') : t('查询任务','Check task');
@@ -332,6 +347,7 @@ function createImagenToolViews({R, t, glyph, base, request, post, query, sheet})
     let caption = foreign ? why : failed ? (state.issue ? state.issue.cancel ? t('取消请求失败','Cancellation request failed') : t('无法读取任务状态','Could not check task status')
       : action === 'get' && block?.isError ? t('查询失败','Task check failed') : action === 'cancel' && block?.isError ? t('取消请求失败','Cancellation request failed') : statusText('failed',action))
       : goodFrames ? t(`已抽取 ${frames.length} 帧`,`Sampled ${frames.length} frame${frames.length===1?'':'s'}`) : statusText(status,action);
+    if (warning) caption = t('部分成功','Partial success');
     if (!failed && status === 'completed' && count && ['generate','get'].includes(action)) caption += ` · ${countLabel(count,gif)}`;
     if (!caption) caption = phase === 'preparing' ? t('准备中','Preparing') : phase === 'result' ? '' : generation ? t('生成中','Generating') : t('处理中','Working');
     const cancelable = generation && route && !foreign && ['queued','running'].includes(status) && (!state.issue || state.issue.cancel);
@@ -349,12 +365,13 @@ function createImagenToolViews({R, t, glyph, base, request, post, query, sheet})
     const expandable = hasAssets || hasDetails;
     const expanded = hasAssets ? expandAssets : hasDetails && detailsOpen;
     return h('section',{className:'imn-tool'},sheet(),
-      h(Row,{title:heading,leading,summary:caption,controls:bodyId,rowRef,expanded,error:failed,toggle:expandable?toggle:undefined,
+      h(Row,{title:heading,leading,summary:caption,controls:bodyId,rowRef,expanded,error:failed,warning:!!warning,toggle:expandable?toggle:undefined,
         action:locate ? h('button',{type:'button',className:'imn-tool-action',onClick:locate},icon('jump',14),t('定位结果','Locate result'))
           : cancelable ? h('button',{type:'button',className:'imn-tool-action',onClick:state.cancel,disabled:state.pending},cancelLabel) : null}),
       expandable && h('div',{id:bodyId,className:'imn-tool-body',hidden:!expanded},
         expandAssets && h('ul',{className:'imn-tool-assets'},...assets.map((item,i)=>h('li',{key:`${item.key}:${i}`,className:'imn-tool-asset'},
           h(Tile,{src:item.poster,animation:item.type==='gif'?item.src:undefined,suspendMotion:!!viewer,gif:item.type==='gif',metadata:meta(item),fallback:item.type==='gif'?'film':'image-off',label:item.type==='gif'?t(`打开 GIF 预览：${item.name}`,`Open GIF preview: ${item.name}`):t(`查看图片：${item.name}`,`View image: ${item.name}`),index:assets.length > 1 ? i+1 : undefined,open:e=>openAsset(e,i)})))),
+        expanded && warning && h('p',{className:'imn-tool-warning'},warning),
         detailsOpen && failed && why && h('p',{className:'imn-tool-error'},why),
         detailsOpen && goodFrames && h('ul',{className:'imn-tool-frames','aria-label':t('按时间排列的 GIF 抽样帧','GIF samples in time order')},...frames.map((item,index)=>h('li',{key:item.key},h(FrameTile,{item,index,loadImage,open:openFrame}))))),
       viewer && h(Viewer,{items:viewer,index:preview.index,returnTo:preview.returnTo,close,move:delta=>setPreview(p=>({...p,index:(p.index+delta+viewer.length)%viewer.length}))}));

@@ -172,6 +172,7 @@ export function recoverTasks(events, sessionId, requestedId) {
     const existingAnimations = task?.animations?.length ?? 0;
     if (task && (animations.length < existingAnimations || (animations.length === existingAnimations && images.length <= task.images.length))) continue;
     tasks.set(taskId, { task_id: taskId, status: 'completed', created_at: task?.created_at ?? time, updated_at: time, images,
+      ...(isRecord(recorded.warning) && { warning: recorded.warning }),
       ...(animations.length && { animations }) });
   }
   return tasks;
@@ -213,6 +214,7 @@ export function projectTask(task) {
     ...(count === undefined ? {} : { count }),
     images: images ?? [],
     ...(animations?.length ? { animations } : {}),
+    ...(task.warning && { warning: task.warning }),
     ...(error === undefined ? {} : { error }),
     ...(progress === undefined ? {} : { progress }),
   };

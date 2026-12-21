@@ -5,7 +5,7 @@ import {readFileSync} from 'node:fs';
 import {mkdtemp, readFile, readdir, rm, stat, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
-import {prepareWorkflow} from '../providers/generate.mjs';
+import {generate,prepareWorkflow} from '../providers/generate.mjs';
 import {recoverTask} from './tasks.mjs';
 
 // Use the actual SDK when installed. Isolate host callbacks in a source-only checkout.
@@ -24,7 +24,7 @@ const {createConfiguration, CUSTOM_WORKFLOW}=await import('./config.mjs');
 const workflowSkill={name:'imagen-workflow',content:'workflow instructions',resourceBase:{kind:'directory',path:'/skills/imagen-workflow'}};
 const ref={attachmentId:'test',mediaType:'image/png',bytes:8,width:1,height:1};
 const skill={name:'imagen',content:'instructions',resourceBase:{kind:'directory',path:'/skills/imagen'}};
-function fixture({background=false,vision=true,waitMs=1000,workflowHasActiveTrigger,workflowActions,nodeLookup,definition=skill,attachments,services={},session={}}={}) {
+function fixture({background=false,vision=true,waitMs=1000,workflowHasActiveTrigger,workflowActions,nodeLookup,definition=skill,attachments,provider,services={},session={}}={}) {
   const definitions=new Map(),registeredSkills=new Map(),events=new Map(),calls=[],notices=[];
   const started=Promise.withResolvers();
   let complete,fail;
@@ -48,7 +48,7 @@ function fixture({background=false,vision=true,waitMs=1000,workflowHasActiveTrig
   let reminder;
   const llm={resolveModelInfo:async()=>({inputModalities:vision?['image']:['text']})};
   const ctx={attachments,bail:services.bail,systemPrompt:{context(value){reminder=value;return ()=>{reminder=undefined;};}},on(e,f){events.set(e,f);return ()=>events.delete(e);},agents:{get:id=>agents.get(id),list:()=>[...agents.values()]},get:key=>key==='llm'?llm:services[key]};
-  const api=installTools(ctx,{skills:{imagen:definition,workflow:workflowSkill},workflowActions,nodeLookup,workflowHasActiveTrigger,getSelection:id=>selections.get(id)?.id==='off'?undefined:selections.get(id),waitMs,generate:(selection,args,opts)=>new Promise((res,rej)=>{calls.push({selection,args,opts});complete=res;fail=rej;opts.signal.addEventListener('abort',()=>rej(Error('cancelled')));started.resolve();})});
+  const api=installTools(ctx,{skills:{imagen:definition,workflow:workflowSkill},workflowActions,nodeLookup,workflowHasActiveTrigger,getSelection:id=>selections.get(id)?.id==='off'?undefined:selections.get(id),waitMs,generate:provider ?? ((selection,args,opts)=>new Promise((res,rej)=>{calls.push({selection,args,opts});complete=res;fail=rej;opts.signal.addEventListener('abort',()=>rej(Error('cancelled')));started.resolve();}))});
   function claim(){events.get('agent/inbox/claimed')({agent,message:{source:{kind:'user'}}});}
   function load(value, name='imagen'){events.get('tools/result')({name:'skill',arguments:{name},agent},{isError:false,value:value??{...registeredSkills.get(name)?.d,provider:'runtime'}});}
   function run(args={}){const c=new AbortController();return {c,p:definitions.get('imagen_generate').d.execute({prompt:'test',...args}, {agent,signal:c.signal})};}
@@ -682,6 +682,31 @@ test('output and reference capabilities update the skill and the tool together',
 const gifBytes = Buffer.from('R0lGODlhAQABAIAAAExpcf8AACH/C05FVFNDQVBFMi4wAwEAAAAh+QQFCgAAACwAAAAAAQABAAACAkwBACH5BAUeAAAALAAAAAABAAEAgExpcQAA/wICTAEAOw==','base64');
 const animation = {file:{attachmentId:'sha256:gif',name:'imagen-1.gif',bytes:gifBytes.length},frameCount:2,durationMs:400};
 
+test('imagen_generate attaches a usable result with warnings and reserves failed for no output', async t => {
+  const png = await readFile(new URL('../assets/icon.png',import.meta.url));
+  const replies = [{data:[{b64_json:png.toString('base64')}], error:{message:'Only one output'}}, {error:{message:'Unsupported ratio'}}];
+  t.mock.method(globalThis,'fetch',async()=>Response.json(replies.shift()));
+  const attachments = {saveImages:async()=>[ref]};
+  const f=fixture({attachments,provider:(s,args,opts)=>generate(s,args,opts,attachments)});
+  f.s.url='https://provider.example';
+  f.claim(); f.load();
+  const {output}=f.definitions.get('imagen_generate').d;
+  const result=await f.run({count:2,aspect_ratio:'3:1'}).p;
+  assert.equal(result.status,'completed');
+  assert.equal(result.error,undefined);
+  const [summary,image]=output.render({},result);
+  assert.deepEqual(image.attachment,ref);
+  const {warning}=JSON.parse(summary.text);
+  assert.equal(warning.saved_count,1);
+  assert.equal(warning.size_mismatches[0].expected,'3072x1024');
+  assert.match(warning.issues[0],/Only one output/);
+  const failed=await f.run({count:1}).p;
+  assert.equal(failed.status,'failed');
+  assert.match(failed.error,/Unsupported ratio/);
+  assert.equal(output.render({},failed).length,1);
+  f.api.dispose();
+});
+
 test('compact receipts recover the exact image and original GIF on resume and resolve with a fresh tool', async () => {
   const cover={...ref,attachmentId:`sha256:${'123456789b'.padEnd(64,'0')}`};
   const similar={...ref,attachmentId:`sha256:${'123456789a'.padEnd(64,'0')}`};
@@ -692,7 +717,8 @@ test('compact receipts recover the exact image and original GIF on resume and re
     if(gif) f.s.outputTypes=['gif'];
     f.claim(); f.load();
     const {p}=f.run(); await f.started;
-    f.finish({images:[cover],...(gif && {animations:[animation]})});
+    const warning = {expected_count:2,returned_count:1,saved_count:1};
+    f.finish({images:[cover],warning,...(gif && {animations:[animation]})});
     const result=await p;
     await flush();
     const {output}=f.definitions.get('imagen_generate').d;
@@ -710,7 +736,12 @@ test('compact receipts recover the exact image and original GIF on resume and re
     assert.equal(content.filter(b=>b.type==='image').length,vision?1:0);
     assert.doesNotMatch(content[0].text,/sha256:/);
     assert.deepEqual(JSON.parse(content[0].text).images,vision?undefined:['123456789b']);
+    assert.deepEqual(JSON.parse(content[0].text).warning,warning);
+    assert.deepEqual(f.api.getTask('session',result.task_id).warning,warning);
+    const query=await f.definitions.get('imagen_task').d.execute({task_id:result.task_id},{agent:f.agent,signal:AbortSignal.timeout(1000)});
+    assert.deepEqual(query.warning,warning);
     const restored=recoverTask(events,result.task_id,'session');
+    assert.deepEqual(restored.warning,warning);
     assert.deepEqual(restored.images,[cover]);
     assert.deepEqual(restored.animations,gif?[animation]:undefined);
     const resumed=fixture();
