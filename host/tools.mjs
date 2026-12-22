@@ -8,6 +8,8 @@ import { defineTool } from '@deepseek-ai/dsh-tools';
 import { renderSkillContent } from '@deepseek-ai/dsh-skill';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import { sampleAnimation } from './animation.mjs';
+import { sampleVideo } from './media.mjs';
+import { mediaParameters, prepareMedia, resolveMediaInputs } from './parameters.mjs';
 import { readActivations } from './activation.mjs';
 import { createTaskStore, findTask, projectTask } from './tasks.mjs';
 import { imageReferences } from './references.mjs';
@@ -53,8 +55,12 @@ const output = {
   render(_, t) {
     const content = [text(summary(t))];
     if (t.frames) {
-      for (const {attachment,timeMs} of t.frames) content.push(text(`GIF frame at ${timeMs} ms.`), ...blocks([attachment]));
+      for (const {attachment,timeMs} of t.frames) content.push(text(`${t.output_type==='video'?'Video':'GIF'} frame at ${timeMs} ms.`), ...blocks([attachment]));
       return content;
+    }
+    if (t.media?.length) {
+      content.push(...files(t.media));
+      if (t.vision && t.media.some(item=>item.kind==='video' && item.preview)) content.push(text('The video preview shows only its first frame.'));
     }
     if (t.animations?.length) {
       content.push(...files(t.animations));
@@ -64,11 +70,13 @@ const output = {
     return content;
   },
   presentationMeta: (_, t) => ({task_id:t.task_id,status:t.status,session_id:t.session_id,images:t.images,
+    ...(t.media?.length && {media:t.media,output_type:t.output_type}),
     ...(t.warning && {warning:t.warning}),
     ...(t.animations?.length && {animations:t.animations}), ...(t.frames && {frames:t.frames})}),
 };
 function presentResult(_, result) {
   if (result.isError) return;
+  if (result.meta?.media?.length) return {card:'generic',title:'Media generation',content:result.content};
   const animations = result.meta?.animations;
   const content = animations?.length
     ? [...result.content.filter(b=>b.type==='text'), ...files(animations)]
@@ -77,12 +85,13 @@ function presentResult(_, result) {
 }
 
 async function vision(ctx, agent, signal) {
-  const route = agent.model?.current() ?? agent.session.requestHeader()?.config ?? agent.options;
+  const route = agent.model?.current() ?? agent.session.requestHeader?.()?.config ?? agent.options;
   try { return (await ctx.get('llm')?.resolveModelInfo(route.provider, route.model, signal))?.inputModalities?.includes('image') === true; }
   catch { return false; }
 }
 
 function parameters(s, activeTrigger) {
+  if (s.capabilities) return mediaParameters(s);
   const outputs = outputTypes(s);
   const gif = outputs.includes('gif');
   const mixed = outputs.length > 1;
@@ -90,7 +99,7 @@ function parameters(s, activeTrigger) {
     ? `Target short edge in pixels. Defaults to ${s.resolution} for images and automatic sizing for GIFs.`
     : gif ? 'Target short edge in pixels. Omit for automatic GIF sizing.' : 'Target short edge in pixels, as a positive integer.';
   return {
-    ...(s.supportsPrompt !== false && {prompt:{type:'string',required:true,description:'Visual content or changes to make.'}}),
+    ...(s.supportsPrompt !== false && {prompt:{type:'string',required:true,description:'Desired content or changes.'}}),
     ...(mixed && {type:{type:'string',enum:outputs,default:'image',description:'Output type.'}}),
     ...(activeTrigger && {lora_trigger_word:{type:'string',description:'Trigger word or phrase for the active LoRA.'}}),
     ...(s.supportsImages && {images:{type:'array',items:{type:'string'},description:'Ordered reference images by local path, attachment ID or unique SHA-256 prefix (8+ hex digits).'}}),
@@ -102,20 +111,28 @@ function parameters(s, activeTrigger) {
 
 function generationAction(selection) {
   const outputs = outputTypes(selection);
+  if (outputs.includes('video')) return selection.supportsImages || selection.capabilities?.firstFrame ? 'generate videos from text or images' : 'generate videos from text';
+  if (outputs.includes('svg')) {
+    const kinds = outputs.map(type=>({image:'images',gif:'animated GIFs',svg:'SVGs'})[type]);
+    return `${selection.supportsImages && outputs.includes('image')?'generate or edit':'generate'} ${new Intl.ListFormat('en',{type:'disjunction'}).format(kinds)}`;
+  }
   if (!outputs.includes('image')) return 'create animated GIFs';
   const imageAction = selection.supportsImages ? 'generate or edit images' : 'generate images';
   if (!outputs.includes('gif')) return imageAction;
   return selection.supportsImages ? `${imageAction} or create animated GIFs` : 'generate images or animated GIFs';
 }
 
-function skillFor(base, selection) {
+function skillFor(base, selection, canInspectMotion) {
   const action = selection.noWorkflow ? 'access previous image tasks' : generationAction(selection);
-  const description = `Load to ${action}, or to restore missing image tools.`;
+  const description = `Load to ${action}.`;
   if (selection.noWorkflow) return {...base, description, content:NO_WORKFLOW};
-  const prompt = selection.supportsPrompt !== false, images = selection.supportsImages;
-  const enabled = {prompt, images, edit:prompt && images, gif:prompt && outputTypes(selection).includes('gif')};
-  const content = !prompt && !images ? 'The selected workflow runs without a text prompt.' : base.content
-    .replace(/^<!-- (prompt|images|edit|gif) -->(.*)$/gm, (_, key, line) => enabled[key] ? line : '')
+  const c=selection.capabilities??{}, video=outputTypes(selection).includes('video');
+  const prompt = selection.supportsPrompt !== false && !video, images = selection.supportsImages && !video;
+  const enabled = {prompt,images,edit:prompt && images,local:c.mask||c.markup,alpha:c.mask&&selection.protocol==='openai',binary:c.mask&&selection.protocol==='gemini',markup:c.markup,
+    video:video && (c.firstFrame||c.maxImages),first:c.firstFrame,reference:video && c.maxImages,loop:c.firstFrame&&c.lastFrame,
+    motion:canInspectMotion && (video || outputTypes(selection).includes('gif'))};
+  const content = !prompt && !images && !video ? 'The selected workflow runs without a text prompt.' : base.content
+    .replace(/^<!-- (\w+) -->(.*)$/gm, (_, key, line) => enabled[key] ? line : '')
     .replace(/\n{3,}/g, '\n\n').trimEnd();
   return {...base, description, content};
 }
@@ -171,11 +188,28 @@ async function inputs(ctx, agent, values, store, signal) {
 }
 
 /** Synchronous getSelection snapshots at human-input claim, before tool admission. */
-export function installTools(ctx,{getSelection,workflowHasActiveTrigger=()=>false,workflowActions,nodeLookup=createComfyNodeLookup(),generate,skills,taskStore,getTaskStore,waitMs=180_000}) {
+export function installTools(ctx,{getSelection,workflowHasActiveTrigger=()=>false,workflowActions,nodeLookup=createComfyNodeLookup(),generate,skills,taskStore,getTaskStore,checkpoints,waitMs=180_000}) {
   const store=taskStore ?? getTaskStore?.() ?? createTaskStore();
   const owners=new Map(), skillOwners=new Map(), snapshots=new WeakMap(), running=new Map();
   const workflowOwners=new Map(), workflowTools=new Map();
   const activations = new WeakMap(), restorations = new WeakMap();
+  const visionRoutes = new WeakMap();
+  const routeId = agent => {
+    const route=agent.model?.current() ?? agent.session.requestHeader?.()?.config ?? agent.options;
+    return JSON.stringify([route?.provider,route?.model]);
+  };
+  async function checkVision(agent,signal) {
+    const key=routeId(agent);
+    if (visionRoutes.get(agent)?.key===key) return;
+    const visible=await vision(ctx,agent,signal);
+    if (disposed || signal?.aborted || ctx.agents.get(sessionId(agent))!==agent || routeId(agent)!==key) return;
+    visionRoutes.set(agent,{key,visible});
+    if (agent.status!=='running') {
+      const current=skillOwners.get(agent);
+      updateGenerationSkill(agent,snapshots.get(agent));
+      if (current!==skillOwners.get(agent)) register(agent);
+    }
+  }
   let disposed=false;
   const subscriptions=[];
   const skill=skills.imagen;
@@ -205,7 +239,8 @@ export function installTools(ctx,{getSelection,workflowHasActiveTrigger=()=>fals
     const job=running.get(id);
     if (job?.sid===sid && !job.controller.signal.aborted) {
       store.update(sid,id,{status:'cancelling'});
-      job.controller.abort(new Error('Image task cancellation requested.'));
+      job.cancelled=true;
+      job.controller.abort(new Error('Local wait cancelled. The provider may still process and bill this request.'));
     }
     return getTask(sid,id);
   };
@@ -225,6 +260,7 @@ export function installTools(ctx,{getSelection,workflowHasActiveTrigger=()=>fals
     }
     return {
       task_id:t.task_id,status:t.status,session_id:sessionId(agent),images,
+      ...(t.media?.length && {media:t.media}),
       ...(t.animations?.length && {animations:t.animations}),
       ...(t.output_type && {output_type:t.output_type}),
       ...(t.warning && {warning:t.warning}),
@@ -238,30 +274,32 @@ export function installTools(ctx,{getSelection,workflowHasActiveTrigger=()=>fals
     const result=await value(agent,t);
     if (ctx.agents.get(sid)!==agent) return;
     const msg=createUserMessage({source:{kind:'imagen-task',form:'notice',task_id:t.task_id,session_id:sid,
+      ...(result.media && {media:result.media}),
       ...(result.images.length && {images:result.images}), ...(result.animations && {animations:result.animations})},content:output.render({},result)});
     if (agent.status==='idle') agent.followup(msg); else agent.inject(msg);
   }
   const makeTaskTool=admitted=>defineWithOptionalStrings({
     name:'imagen_task',
-    description:'Retrieve a task’s status or output, cancel it, or inspect GIF motion through sampled frames.',
+    description:'Retrieve or cancel a task, or inspect sampled frames.',
     parameters:{
       task_id:{type:'string',required:true,description:'Task ID returned by imagen_generate.'},
       action:{type:'string',enum:['get','cancel','frames'],default:'get',description:'Task operation.'},
-      image_index:{type:'integer',default:1,description:'One-based GIF index for the frames operation.'},
+      image_index:{type:'integer',default:1,description:'One-based output index for frame sampling.'},
     },output,presentResult,
     async execute(args,exec) {
       if (!admitted(exec.agent)) throw Error('Imagen is disabled in this conversation.');
       const {agent,signal} = exec;
       const sid=sessionId(agent);
       const index=args.image_index ?? 1;
-      if (Object.hasOwn(args,'image_index') && (args.action!=='frames' || !Number.isSafeInteger(args.image_index) || index<1)) throw Error('Expected a positive GIF index for the frames operation.');
+      if (Object.hasOwn(args,'image_index') && (args.action!=='frames' || !Number.isSafeInteger(args.image_index) || index<1)) throw Error('Expected a positive index for the frames operation.');
       const t=(args.action==='cancel' ? cancelTask(sid,args.task_id) : undefined) ?? await findTask(ctx,store,sid,args.task_id,signal);
       if (!t) throw Error('Image task not found in this conversation.');
       if (args.action!=='frames') return value(agent,t,signal);
-      if (t.status!=='completed' || !t.animations?.[index-1]) throw Error('No completed GIF at that index in this task.');
-      if (!await vision(ctx,agent,signal)) throw Error('GIF frame inspection requires a chat model with image input.');
-      const frames=await sampleAnimation(ctx.attachments,t.animations[index-1],signal);
-      return {task_id:t.task_id,session_id:sid,status:t.status,images:t.images??[],animations:t.animations,frames,vision:true};
+      const item=[...(t.animations??[]),...(t.media??[]).filter(m=>['video','gif'].includes(m.kind))][index-1];
+      if (t.status!=='completed' || !item) throw Error('No completed GIF or video at that index in this task.');
+      if (!await vision(ctx,agent,signal)) throw Error('Frame inspection requires a chat model with image input.');
+      const frames=await (item.kind==='video'?sampleVideo:sampleAnimation)(ctx.attachments,item,signal);
+      return {...await value(agent,t,signal),frames,vision:true};
     }}, ['action']);
   function assertSelection(s, agent, admitted) {
     if (!admitted(agent)) throw Error('Imagen is disabled in this conversation.');
@@ -271,58 +309,100 @@ export function installTools(ctx,{getSelection,workflowHasActiveTrigger=()=>fals
       throw Error('The ComfyUI selection changed. Try again.');
     }
   }
+  function start(agent,id,s,spec,detached,resume) {
+    const sid=sessionId(agent),controller=new AbortController();
+    const durable=checkpoints && (s.protocol==='grok-video' || s.protocol==='grok-image' && s.capabilities?.async);
+    const job={sid,controller,detached};
+    store.create(sid,{task_id:id,status:'running',output_type:spec.type??'image',model:s.name,prompt:spec.prompt,count:spec.count??1,images:[]});
+    running.set(id,job);
+    job.done=Promise.resolve().then(async()=>{
+      if (durable && resume===undefined) await checkpoints.begin(sid,id,s,spec);
+      controller.signal.throwIfAborted();
+      return generate(s,spec,{signal:controller.signal,resume,
+        onSubmitted:durable ? upstream=>checkpoints.submitted(id,upstream) : undefined,
+        onProgress:progress=>store.update(sid,id,{progress})});
+    }).then(result=>{
+      controller.signal.throwIfAborted();
+      return store.update(sid,id,{status:'completed',...(Array.isArray(result)?{images:result}:result)});
+    }).catch(e=>store.update(sid,id,{status:controller.signal.aborted?'cancelled':'failed',
+      error:job.cancelled?controller.signal.reason.message:String(e?.message??e)})).then(async t=>{
+      running.delete(id);
+      if (disposed) return t;
+      if (job.interrupted && !job.cancelled) {
+        if (durable) {
+          checkpoints.release(id);
+          const next=ctx.agents.get(sid);
+          if (next && next!==agent) await restoreJobs(next).catch(e=>ctx.logger?.warn?.('Imagen task recovery failed',e));
+        }
+        return t;
+      }
+      if (job.detached) await notify(agent,t).catch(e=>ctx.logger?.warn?.('Imagen completion delivery failed',e));
+      if (durable) await checkpoints.finish(id).catch(e=>ctx.logger?.warn?.('Imagen checkpoint cleanup failed',e));
+      return t;
+    });
+    return job;
+  }
+  async function restoreJobs(agent) {
+    if (!checkpoints) return;
+    const sid=sessionId(agent);
+    await checkpoints.resume(sid,async(id,s,spec,upstream)=>{
+      if (disposed || ctx.agents.get(sid)!==agent) return false;
+      if (running.has(id)) return;
+      if (upstream) {
+        start(agent,id,s,spec,true,upstream);
+        return;
+      }
+      const task=store.create(sid,{task_id:id,status:'failed',output_type:spec.type,images:[],error:'Submission status unknown. Check the provider before resubmitting.'});
+      await notify(agent,task);
+      await checkpoints.finish(id);
+    });
+  }
   const makeTool=(s,fields,admitted)=>defineWithOptionalStrings({
-    name:'imagen_generate',description:'Generate with the selected model or workflow. If the task is still running, wait for its completion notice rather than submitting it again.',parameters:fields,output,presentResult,
-    presentCall:args=>({card:'generic',title:(args.type ?? outputTypes(s)[0])==='gif'?'Generate GIF':'Generate images',rawInput:args.prompt}),
+    name:'imagen_generate',description:'Generate with the selected model or workflow. Wait for the completion notice if the task continues in the background.'+
+      (s.capabilities && (fields.images||fields.first_frame||fields.last_frame||fields.keyframes)?' Refer to images by local path, attachment ID or unique SHA-256 prefix (8+ hex digits).':''),parameters:fields,output,presentResult,
+    presentCall:args=>({card:'generic',title:({gif:'Generate GIF',video:'Generate video',svg:'Generate SVG'})[args.type??outputTypes(s)[0]]??'Generate images',rawInput:args.prompt}),
     async execute(args,exec) {
       const {agent, signal} = exec;
       assertSelection(s, agent, admitted);
-      if ((fields.prompt && (typeof args.prompt !== 'string' || !args.prompt.trim())) || Object.keys(args).some(k=>!Object.hasOwn(fields,k))) throw Error('Unsupported or empty image request.');
-      if (Object.hasOwn(args, 'resolution') && (!Number.isSafeInteger(args.resolution) || args.resolution <= 0)) throw Error('Resolution must be a positive integer.');
-      if (Object.hasOwn(args, 'aspect_ratio') && (typeof args.aspect_ratio !== 'string' || !/^[1-9]\d*:[1-9]\d*$/.test(args.aspect_ratio))) throw Error('Expected a positive W:H aspect ratio.');
-      const hasTrigger = Object.hasOwn(args, 'lora_trigger_word');
-      if (hasTrigger && typeof args.lora_trigger_word !== 'string') throw Error('LoRA trigger must be a string.');
-      const outputs = outputTypes(s);
-      const type = Object.hasOwn(args,'type') ? args.type : outputs[0];
-      if (!outputs.includes(type)) throw Error('Unsupported output type.');
-      if (Object.hasOwn(args,'count') && ![1,2,3,4].includes(args.count)) throw Error('Expected an output count from 1 to 4.');
-      const gif = type==='gif';
-      const resolution = args.resolution ?? (gif || s.kind === 'comfy' && s.aspectRatioEnabled === false ? undefined : s.resolution);
-      if (resolution!==undefined || args.aspect_ratio!==undefined) pixels(resolution ?? s.resolution, args.aspect_ratio);
+      if ((fields.prompt?.required && (typeof args.prompt !== 'string' || !args.prompt.trim())) || Object.keys(args).some(k=>!Object.hasOwn(fields,k))) throw Error('Unsupported or empty image request.');
       signal.throwIfAborted();
-      let images = [];
-      if (s.supportsImages && args.images?.length) {
-        images = await inputs(ctx, agent, args.images, store, signal);
-        signal.throwIfAborted();
-        assertSelection(s, agent, admitted);
+      let spec;
+      if (s.capabilities) {
+        spec=prepareMedia(s,args,fields);
+        await resolveMediaInputs(spec,values=>inputs(ctx,agent,values,store,signal));
+      } else {
+        if (Object.hasOwn(args, 'resolution') && (!Number.isSafeInteger(args.resolution) || args.resolution <= 0)) throw Error('Resolution must be a positive integer.');
+        if (Object.hasOwn(args, 'aspect_ratio') && (typeof args.aspect_ratio !== 'string' || !/^[1-9]\d*:[1-9]\d*$/.test(args.aspect_ratio))) throw Error('Expected a positive W:H aspect ratio.');
+        const hasTrigger = Object.hasOwn(args, 'lora_trigger_word');
+        if (hasTrigger && typeof args.lora_trigger_word !== 'string') throw Error('LoRA trigger must be a string.');
+        const outputs = outputTypes(s);
+        const type = Object.hasOwn(args,'type') ? args.type : outputs[0];
+        if (!outputs.includes(type)) throw Error('Unsupported output type.');
+        if (Object.hasOwn(args,'count') && ![1,2,3,4].includes(args.count)) throw Error('Expected an output count from 1 to 4.');
+        const gif = type==='gif';
+        const resolution = args.resolution ?? (gif || s.kind === 'comfy' && s.aspectRatioEnabled === false ? undefined : s.resolution);
+        if (resolution!==undefined || args.aspect_ratio!==undefined) pixels(resolution ?? s.resolution, args.aspect_ratio);
+        const images = args.images?.length ? await inputs(ctx,agent,args.images,store,signal) : [];
+        spec={prompt:args.prompt,images,count:args.count??(gif?1:2),...(gif && {type}),
+          ...(args.aspect_ratio && {aspect_ratio:args.aspect_ratio}), ...(resolution!==undefined && {resolution})};
+        if (hasTrigger) spec.lora_trigger_word = args.lora_trigger_word;
       }
-      const sid=sessionId(agent), id=randomUUID(), controller=new AbortController();
-      const spec={prompt:args.prompt,images,count:args.count??(gif?1:2),...(gif && {type}),
-        ...(args.aspect_ratio && {aspect_ratio:args.aspect_ratio}), ...(resolution!==undefined && {resolution})};
-      if (hasTrigger) spec.lora_trigger_word = args.lora_trigger_word;
-      store.create(sid,{task_id:id,status:'running',output_type:type,model:s.name,prompt:args.prompt,count:spec.count,images:[]});
-      running.set(id,{sid,controller});
-      let detached=Boolean(s.background),timer;
-      const abort=()=>controller.abort(exec.signal.reason);
-      if (!detached) exec.signal.addEventListener('abort',abort,{once:true});
-      const done=Promise.resolve().then(()=>generate(s,spec,{signal:controller.signal,onProgress:progress=>store.update(sid,id,{progress})})).then(result=>{
-        controller.signal.throwIfAborted();
-        return store.update(sid,id,{status:'completed',...(Array.isArray(result)?{images:result}:result)});
-      }).catch(e=>store.update(sid,id,{status:controller.signal.aborted?'cancelled':'failed',error:String(e?.message??e)})).then(async t=>{
-        running.delete(id);
-        if (detached) await notify(agent,t).catch(e=>ctx.logger?.warn?.('Imagen completion delivery failed',e));
-        return t;
-      });
+      signal.throwIfAborted();
+      assertSelection(s,agent,admitted);
+      const sid=sessionId(agent), id=randomUUID(),job=start(agent,id,s,spec,Boolean(s.background));
+      let timer;
+      const abort=()=>job.controller.abort(exec.signal.reason);
+      if (!job.detached) exec.signal.addEventListener('abort',abort,{once:true});
       try {
-        if (detached) return value(agent,store.get(sid,id));
-        const t=await Promise.race([done,new Promise(resolve=>{timer=setTimeout(()=>resolve(null),waitMs);})]);
+        if (job.detached) return value(agent,store.get(sid,id));
+        const t=await Promise.race([job.done,new Promise(resolve=>{timer=setTimeout(()=>resolve(null),waitMs);})]);
         if (t) return value(agent,t,exec.signal);
         const latest=store.get(sid,id);
         if (terminal(latest.status)) return value(agent,latest,exec.signal);
-        detached=true;
+        job.detached=true;
         return value(agent,latest);
       } finally {clearTimeout(timer);exec.signal.removeEventListener('abort',abort);}
-    }}, ['type', 'aspect_ratio']);
+    }}, ['type','aspect_ratio','resolution','prompt','format','quality','complexity','task','background']);
   function clear(agent) {
     const registration = owners.get(agent);
     owners.delete(agent);
@@ -438,7 +518,9 @@ export function installTools(ctx,{getSelection,workflowHasActiveTrigger=()=>fals
   function updateGenerationSkill(agent, selection) {
     const registered = skillOwners.get(agent);
     const effective = effectiveSelection(agent, selection);
-    const next = effective ? skillFor(skill,effective) : undefined;
+    const route=visionRoutes.get(agent);
+    const canInspect=route?.visible && route.key===routeId(agent) && (ctx.attachments?.imageLimits?.maxImagesPerMessage??6)>=4;
+    const next = effective ? skillFor(skill,effective,canInspect) : undefined;
     if (next) {
       const record = activations.get(agent)?.get(skill.name);
       const matches = record && record.rendered === renderSkillContent({...next,provider:'runtime'});
@@ -497,7 +579,7 @@ export function installTools(ctx,{getSelection,workflowHasActiveTrigger=()=>fals
   // AgentLoop awaits agent/created, but captures the tool list before agent/pre-step.
   function initialize({agent, signal}) {
     refresh(agent);
-    return restoreOnce(agent, signal);
+    return Promise.all([checkVision(agent,signal),restoreOnce(agent,signal),restoreJobs(agent).catch(error=>ctx.logger?.warn?.('Imagen task recovery failed',error))]);
   }
   async function recover({agent, signal}, next) {
     const decision = await next();
@@ -539,7 +621,7 @@ export function installTools(ctx,{getSelection,workflowHasActiveTrigger=()=>fals
   subscriptions.push(ctx.on('agent/pre-step',recover),ctx.on('agent/created',initialize),ctx.on('agent/inbox/claimed',({agent,message})=>{
     if (message.source?.kind==='user') refresh(agent, true);
   }),ctx.on('agent/status',({agent,status})=>{
-    if (status==='idle') refresh(agent);
+    if (status==='idle') { refresh(agent); void checkVision(agent); }
   }),ctx.on('tools/result',(exec,r)=>{
     const workflow = exec.arguments?.name === skills.workflow?.name;
     const current = (workflow ? workflowOwners : skillOwners).get(exec.agent)?.definition;
@@ -554,7 +636,10 @@ export function installTools(ctx,{getSelection,workflowHasActiveTrigger=()=>fals
     if (source.name===skills.workflow?.name && content[0].text===workflowOwners.get(agent)?.rendered) unlockWorkflow(agent);
   }),ctx.on('agent/disposed',({agent})=>{
     removeAgent(agent);
-    for (const job of running.values()) if (job.sid === sessionId(agent)) job.controller.abort();
+    for (const job of running.values()) if (job.sid === sessionId(agent)) {
+      job.interrupted=true;
+      job.controller.abort();
+    }
   }));
   const ready = Promise.all(Array.from(ctx.agents.list(), agent => initialize({agent})));
   return {

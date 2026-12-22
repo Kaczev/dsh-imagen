@@ -16,6 +16,7 @@
 .imn-ms-editorFooter { display: flex; flex-direction: column; gap: 12px; }
 .imn-ms-editorNotes { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .imn-ms-editorNotes:empty { display: none; }
+.imn .imn-ms-editorNotes [role='status'] { color: var(--dsw-alias-state-warn-label); }
 .imn-ms-editorActions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 .imn-ms-editorFooterSticky {
   position: sticky;
@@ -663,4 +664,73 @@ select.imn-ms-input {
   font-size: 13px;
   line-height: 20px;
   text-align: center;
+}
+
+/* Media fields use the same labels, inputs and spacing as model rows. */
+.imn-ms-mediaEditor { grid-column: 1 / -1; padding: 6px 0; }
+.imn-ms-mediaStack {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+.imn-ms-mediaGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 176px), 1fr));
+  align-items: end;
+  gap: 8px 12px;
+  min-width: 0;
+}
+.imn-ms-mediaPresetRow {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.imn-ms-mediaPresetRow .imn-ms-modelField { flex: 1 1 180px; }
+.imn-ms-mediaPresetRow .imn-ms-addModelButton { align-self: end; height: 32px; }
+.imn-ms-mediaStack .imn-ms-modelInputChoices { gap: 8px 16px; }
+.imn-ms-optionHint { display: inline-flex; align-items: center; max-width: 100%; }
+.imn-ms-optionHint[data-disabled] > * { pointer-events: none; }
+.imn-ms-mediaDetails { border-top: 0.5px solid var(--dsw-alias-border-l2); }
+.imn-ms-mediaDetails summary {
+  width: fit-content;
+  padding: 8px 0;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.imn-ms-mediaDetails summary:focus-visible { border-radius: var(--dsw-radius-sm); }
+.imn-ms-mediaStack .imn-ms-error { overflow-wrap: anywhere; }
+.imn-ms-mediaEditor .imn-ms-helpButton { flex: none; }
+.imn-ms-mediaEditor .imn-ms-modelReasoningHead > :last-child { flex: none; }
+.imn-ms-mediaGrid select.imn-ms-input,
+.imn-ms-mediaPresetRow select.imn-ms-input,
+.imn-ms-fetchDialog select.imn-ms-input { max-width: 100%; }
+.imn-ms-fetchDialog .imn-ms-presetJson {
+  height: auto;
+  min-height: 96px;
+  padding: 6px 10px;
+  font-family: var(--ds-font-family-code);
+  font-size: 13px;
+  line-height: 18px;
+  resize: vertical;
+}
+.imn-ms-fetchDialog .imn-ms-modelField + .imn-ms-candidateToolbar { margin-top: 12px; }
+.imn-ms-fetchDialog .imn-ms-candidateList { max-height: min(320px, 42dvh); }
+.imn-ms-fetchDialog .imn-ms-mediaStack .imn-ms-candidateList { max-height: min(240px, 28dvh); }
+.imn-ms-fetchDialog :is(button,input,select,textarea):focus-visible {
+  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
+}
+.imn-editor summary { scroll-margin-block-end: 84px; }
+@container imn-model-row (max-width: 320px) {
+  .imn-ms-mediaGrid { grid-template-columns: minmax(0, 1fr); }
+  .imn-ms-mediaStack .imn-ms-modelTypes { gap: 8px 12px; }
+}
+@media (pointer: coarse) {
+  .imn-editor :is(.imn-ms-input,.imn-input), .imn-ms-fetchDialog .imn-ms-input { font-size: 16px; min-height: 36px; }
+  .imn-ms-mediaDetails summary, .imn-ms-modelListHead button { min-height: 36px; }
 }

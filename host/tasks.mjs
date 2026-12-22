@@ -113,6 +113,22 @@ function recoverAnimations(recorded, content) {
   });
 }
 
+function recoverMedia(recorded, content, images) {
+  if (!Array.isArray(recorded)) return [];
+  const files=attachmentBlocks(content,'file');
+  return recorded.flatMap(item=>{
+    const ref=item?.file, file=files.get(ref?.attachmentId);
+    if (!file || !nonempty(file.attachmentId) || !positiveInteger(file.bytes) || !nonempty(file.name)
+      || file.name!==ref.name || file.bytes!==ref.bytes) return [];
+    const kind=item.kind;
+    if (!['image','svg','video','layer','gif'].includes(kind)) return [];
+    const preview=images.find(image=>image.attachmentId===item.preview?.attachmentId);
+    const metadata={};
+    for (const key of ['width','height','durationMs','frameCount']) if (positiveInteger(item[key])) metadata[key]=item[key];
+    return [{kind,file:{attachmentId:file.attachmentId,name:file.name,bytes:file.bytes},...(preview && {preview}),...metadata}];
+  });
+}
+
 /** Validate original publications in one pass, including text-only results. */
 export function recoverTasks(events, sessionId, requestedId) {
   const calls = new Map(), tasks = new Map();
@@ -151,6 +167,7 @@ export function recoverTasks(events, sessionId, requestedId) {
     if (nonempty(noticeSource?.session_id)) {
       if (Array.isArray(summary.images) || content.some(block => block?.type === 'image')) imageRefs = noticeSource.images;
       if (noticeSource.animations) recorded.animations = noticeSource.animations;
+      if (noticeSource.media) recorded.media = noticeSource.media;
     }
     if (recorded.status !== 'completed') continue;
     if (summary.task_id !== undefined && summary.task_id !== taskId) continue;
@@ -167,12 +184,15 @@ export function recoverTasks(events, sessionId, requestedId) {
       // Covers and GIF files are parallel arrays. Do not pair covers with a
       // filtered subset of files. Validated raw GIFs remain available.
       if (animations.length !== recorded.animations.length || images.length !== animations.length) images = [];
-    } else if (!images.length) continue;
+    }
+    const media=recoverMedia(recorded.media,content,images);
+    if (!images.length && !animations.length && !media.length) continue;
     const task = tasks.get(taskId);
     const existingAnimations = task?.animations?.length ?? 0;
-    if (task && (animations.length < existingAnimations || (animations.length === existingAnimations && images.length <= task.images.length))) continue;
+    if (task && media.length <= (task.media?.length??0) && (animations.length < existingAnimations || (animations.length === existingAnimations && images.length <= task.images.length))) continue;
     tasks.set(taskId, { task_id: taskId, status: 'completed', created_at: task?.created_at ?? time, updated_at: time, images,
       ...(isRecord(recorded.warning) && { warning: recorded.warning }),
+      ...(media.length && {media,output_type:recorded.output_type??media[0].kind}),
       ...(animations.length && { animations }) });
   }
   return tasks;
@@ -213,6 +233,7 @@ export function projectTask(task) {
     ...(prompt === undefined ? {} : { prompt }),
     ...(count === undefined ? {} : { count }),
     images: images ?? [],
+    ...(task.media?.length && {media:task.media,output_type:task.output_type}),
     ...(animations?.length ? { animations } : {}),
     ...(task.warning && { warning: task.warning }),
     ...(error === undefined ? {} : { error }),

@@ -396,7 +396,12 @@
 .imn-ms-root .imn-ms-trigger{max-width:100%;padding-right:6px;flex:1 1 auto}
 .imn-ms-root .imn-ms-triggerIcon{display:block;flex:0 0 16px}
 .imn-ms-root .imn-ms-triggerLabel{display:block;flex:1 1 auto}
-.imn-ms-root .imn-ms-triggerEffort{flex:none}
+.imn-ms-root .imn-ms-triggerEffort{flex:none;max-width:45%}
+.imn-ms-menu :is(.imn-ms-option,.imn-ms-cell){max-width:100%}
+.imn-ms-menu .imn-ms-cellValue{min-width:0}
+.imn-ms-menu .imn-ms-back{flex:none;color:var(--dsw-alias-label-secondary);border-bottom:.5px solid var(--dsw-alias-border-l2)}
+.imn-ms-menu :is(.imn-ms-option,.imn-ms-cell):focus-visible{outline:2px solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:-2px}
+@media(prefers-reduced-motion:reduce){.imn-ms-chevron{transition:none}}
 @container (max-width:110px){.imn-ms-root .imn-ms-chevron{display:none}}
 @container (max-width:60px){.imn-ms-root[data-state=off] .imn-ms-triggerLabel{display:none}}
 /* The menu is portaled into body, so anchor to its own trigger variables. */

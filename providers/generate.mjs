@@ -1,6 +1,7 @@
 import { randomInt, randomUUID } from 'node:crypto';
-import { MAX_GIF_BYTES, readBoundedBytes } from '../host/animation.mjs';
-import { collectOutputs, providerIssue, readOutputs } from './outputs.mjs';
+import { readBoundedBytes } from '../host/animation.mjs';
+import { collectOutputs } from './outputs.mjs';
+import { asImage, auth, generateImages } from './images.mjs';
 import { loadWorkflowFile, validateWorkflowGraph } from '../host/workflows.mjs';
 import { activeTrigger } from './lora.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -15,10 +16,10 @@ async function request(url, init = {}, fallback, readGeneration) {
   const result = readGeneration && await readGeneration(r, new URL(url).pathname);
   if (!r.ok) {
     // An error response with output is already a submitted job. Never resubmit it.
-    if (result?.items.length) return result;
+    if (result?.items.length || result?.requestId) return result;
     if (!readGeneration) await r.body?.cancel().catch(() => {});
     const message = result ? result.issue : `Provider returned HTTP ${r.status} for ${new URL(url).pathname}.`;
-    if (!fallback || ![403, 404, 405].includes(r.status)) throw Error(message);
+    if (!fallback || ![403, 404, 405].includes(r.status)) throw Object.assign(Error(message), {status:r.status});
     try { return await request(fallback, init, undefined, readGeneration); }
     catch (error) {
       init.signal?.throwIfAborted();
@@ -27,17 +28,36 @@ async function request(url, init = {}, fallback, readGeneration) {
   }
   return result ?? r;
 }
-function apiRequest(url, path, init, readGeneration) {
+function apiRequest(url, path, init, readGeneration, protocol) {
   const base = endpoint(url);
+  if (protocol && protocol !== 'openai') {
+    const prefix = new URL(base).pathname !== '/' ? '' : protocol === 'gemini' ? '/v1beta' : '/v1';
+    return request(base + prefix + path, init, undefined, readGeneration);
+  }
   // Keep explicit prefixes and credential bindings intact. Only bare origins are ambiguous.
   return request(base + path, init, new URL(base).pathname === '/' ? `${base}/v1${path}` : undefined, readGeneration);
 }
-const auth = key => key ? { Authorization: `Bearer ${key}` } : {};
-export async function listModels(url, key) {
-  const response = await apiRequest(url, '/models', { headers: auth(key), signal: AbortSignal.timeout(20000) });
-  const { data } = await response.json();
-  if (!Array.isArray(data)) throw Error('Expected an OpenAI-compatible model list.');
-  return [...new Set(data.map(item => item.id).filter(id => typeof id === 'string'))];
+export async function listModels(url, key, protocol, authMode) {
+  const gemini = protocol === 'gemini';
+  const init = {headers:auth(key, authMode), signal:AbortSignal.timeout(20000)};
+  const ids = new Set(), tokens = new Set();
+  let page = '';
+  do {
+    const response = await apiRequest(url, '/models' + page, init, undefined, protocol);
+    const body = JSON.parse((await readBoundedBytes(response.body, 8 * 1024 * 1024, init.signal, 'Model list')).toString());
+    const rows = gemini ? body.models ?? body.publisherModels ?? body.data : body.data;
+    if (!Array.isArray(rows)) throw Error(`Expected ${gemini ? 'a Gemini' : 'an OpenAI-compatible'} model list.`);
+    for (const item of rows) {
+      const id = gemini && typeof item?.name === 'string' ? item.name.replace(/^(?:publishers\/google\/)?models\//, '') : item?.id;
+      if (typeof id === 'string' && id) ids.add(id);
+    }
+    const token = gemini && body.nextPageToken;
+    if (!token) break;
+    if (typeof token !== 'string' || tokens.has(token) || tokens.size >= 100) throw Error('Invalid model list pagination.');
+    tokens.add(token);
+    page = `?pageToken=${encodeURIComponent(token)}`;
+  } while (page);
+  return [...ids];
 }
 export function pixels(edge, ratio = '1:1') {
   if (!Number.isSafeInteger(edge) || edge <= 0) throw Error('Resolution must be a positive safe integer.');
@@ -52,80 +72,6 @@ export function pixels(edge, ratio = '1:1') {
     if (!Number.isSafeInteger(aligned)) throw Error('Image dimensions exceed the safe integer range.');
     return aligned;
   });
-}
-const MAX_GIF_BASE64 = Math.ceil(MAX_GIF_BYTES / 3) * 4;
-async function gifBytes(item, signal) {
-  if (typeof item?.b64_json === 'string') {
-    if (item.b64_json.length > MAX_GIF_BASE64) throw Error('GIF data exceeds the byte limit.');
-    const data = Buffer.from(item.b64_json, 'base64');
-    if (data.length > MAX_GIF_BYTES) throw Error('GIF data exceeds the byte limit.');
-    if (data.toString('base64') !== item.b64_json) throw Error('Provider returned invalid GIF base64 data.');
-    return data;
-  }
-  if (typeof item?.url === 'string' && /^https?:\/\//i.test(item.url)) {
-    const response = await request(item.url, { signal });
-    if (!response.body) throw Error('Provider returned no GIF data.');
-    return readBoundedBytes(response.body, MAX_GIF_BYTES, signal);
-  }
-  throw Error('Provider returned no GIF data.');
-}
-
-async function apiGenerate(s, a, { signal }, attachments) {
-  const refs = a.images || [];
-  const route = refs.length ? 'edits' : 'generations';
-  const gif = a.type === 'gif';
-  const n = gif ? a.count ?? 1 : a.count;
-  const args = { model: s.modelId, prompt: a.prompt, n };
-  const edge = a.resolution === undefined ? s.resolution : a.resolution;
-  if (gif) {
-    if (!Number.isInteger(n) || n < 1 || n > 4) throw Error('GIF count must be an integer from 1 to 4.');
-    args.output_format = 'gif';
-    args.size = a.resolution === undefined && a.aspect_ratio === undefined
-      ? 'auto'
-      : pixels(edge === undefined ? s.resolutions?.[0] ?? 1024 : edge, a.aspect_ratio).join('x');
-  } else if (edge !== undefined || a.aspect_ratio !== undefined) {
-    args.size = pixels(edge === undefined ? 1024 : edge, a.aspect_ratio).join('x');
-  }
-  const headers = auth(s.apiKey);
-  let body;
-  if (refs.length) {
-    body = new FormData();
-    for (const [k,v] of Object.entries(args)) body.set(k,String(v));
-    for (const ref of refs) {
-      const { data } = await attachments.readImage(ref, signal);
-      body.append(refs.length === 1 ? 'image' : 'image[]', new Blob([data], {type:ref.mediaType}), ref.name || 'input.png');
-    }
-  } else {
-    headers['Content-Type'] = 'application/json';
-    body = JSON.stringify(args);
-  }
-  const maxBytes = (gif ? n * MAX_GIF_BASE64 : 2 * (attachments.imageLimits?.maxMessageImageBytes ?? 64 * 1024 * 1024)) + 1024 * 1024;
-  const {items, issue} = await apiRequest(s.url, `/images/${route}`, { method:'POST', headers, body, signal },
-    (response, path) => readOutputs(response, path, {signal, apiKey:s.apiKey, count:n, maxBytes}));
-  const outputs = collectOutputs({attachments, signal, count:n, size:args.size, gif, apiKey:s.apiKey});
-  outputs.report(issue);
-  await outputs.add(items, async (item,i) => {
-    const encoded = typeof item?.b64_json === 'string' && item.b64_json.length > 0;
-    if (!encoded && !(typeof item?.url === 'string' && /^https?:\/\//i.test(item.url))) {
-      throw Error(providerIssue(item, s.apiKey, true) || 'Provider returned no image data.');
-    }
-    if (item.error) outputs.report(`Output ${i+1}: ${providerIssue(item, s.apiKey)}`);
-    if (gif) return gifBytes(encoded ? item : {url:item.url}, signal);
-    let data;
-    if (encoded) data = Buffer.from(item.b64_json,'base64');
-    else {
-      const download = await request(item.url,{signal});
-      data = await readBoundedBytes(download.body, attachments.imageLimits?.maxImageBytes ?? 64 * 1024 * 1024, signal, 'Image');
-    }
-    return asImage(data,i);
-  });
-  return outputs.finish();
-}
-function asImage(data,i) {
-  const hex = data.subarray(0,8).toString('hex');
-  const type = hex === '89504e470d0a1a0a' ? 'png' : hex.startsWith('ffd8ff') ? 'jpeg' : hex.startsWith('47494638') ? 'gif' : data.toString('ascii',8,12) === 'WEBP' ? 'webp' : '';
-  if (!type) throw Error('Provider returned an unsupported image format.');
-  return { data, mediaType:`image/${type}`, name:`imagen-${i+1}.${type}` };
 }
 export function resolveWorkflowBinding(graph, slot) {
   let target;
@@ -307,7 +253,8 @@ async function comfyGenerate(s,a,{signal,onProgress},attachments) {
           if (!files.length) files = returned.filter(file => file.type === 'temp');
           await outputs.add(files, async (file, index) => {
             const params = new URLSearchParams({filename:file.filename,subfolder:file.subfolder || '',type:file.type});
-            const bytes = Buffer.from(await (await request(`${base}/view?${params}`,{signal})).arrayBuffer());
+            const download = await request(`${base}/view?${params}`, {signal});
+            const bytes = await readBoundedBytes(download.body, 192 * 1024 * 1024, signal, 'Image');
             const image = asImage(bytes,index);
             if (image.mediaType === 'image/gif') throw Error('GIF output is only supported by OpenAI-compatible models.');
             return image;
@@ -334,5 +281,7 @@ async function comfyGenerate(s,a,{signal,onProgress},attachments) {
 }
 export function generate(selection,args,options,attachments) {
   if (selection.kind === 'comfy' && args.type === 'gif') return Promise.reject(Error('GIF output is only supported by OpenAI-compatible models.'));
-  return (selection.kind === 'comfy' ? comfyGenerate : apiGenerate)(selection,args,options,attachments);
+  if (selection.kind === 'comfy') return comfyGenerate(selection,args,options,attachments);
+  if (selection.protocol === 'grok-video') return import('./video.mjs').then(m => m.generateVideo(selection,args,options,attachments));
+  return generateImages(selection,args,options,attachments,{apiRequest,pixels});
 }

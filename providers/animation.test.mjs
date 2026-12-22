@@ -92,7 +92,7 @@ test('GIF edits send still references and sample frame timing from stored GIFs r
   assert.equal(result.animations.length, 2);
   const [animation] = result.animations;
   const samples = await sampleAnimation(attachments, animation, signal);
-  assert.deepEqual(samples.map(s => [s.frameIndex, s.timeMs]), [[0,0],[2,40],[3,340],[4,360],[5,380],[7,420]]);
+  assert.deepEqual(samples.map(s => [s.frameIndex, s.timeMs]), [[0,0],[1,20],[2,40],[3,340],[6,400],[7,420]]);
   for (const {attachment, frameIndex} of samples) {
     assert.equal(attachment.mediaType, 'image/png');
     assert.deepEqual(await pixel(images.get(attachment.attachmentId)), colors[frameIndex]);

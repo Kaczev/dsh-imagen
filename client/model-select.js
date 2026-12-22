@@ -74,8 +74,8 @@ function createImagenModelSelect({ R, ui, createPortal, t: text, glyph }) {
     const label = (zh, en) => typeof text === 'function' ? text(zh, en) : en;
     const clsx = (...parts) => parts.filter(Boolean).join(' ');
     const names = {
-        model: () => label('生图模型', 'Image model'), resolution: () => label('分辨率', 'Resolution'),
-        off: () => label('关闭生图', 'Images off'), search: () => label('搜索模型', 'Search models'),
+        model: () => label('媒体模型', 'Media model'), resolution: () => label('分辨率', 'Resolution'),
+        off: () => label('关闭生成', 'Media off'), search: () => label('搜索模型', 'Search models'),
         clear: () => label('清除搜索', 'Clear search'), noResults: () => label('没有匹配的模型', 'No matching models'),
         empty: () => label('请在「插件 → Imagen → 配置」中添加模型或工作流', 'Add a model or workflow in Plugins → Imagen → Configuration'),
         loading: () => label('正在读取…', 'Loading…'), retry: () => label('重试', 'Retry'),
@@ -111,7 +111,14 @@ function createImagenModelSelect({ R, ui, createPortal, t: text, glyph }) {
         const visibleModels = groups.flatMap(group => group.models.map(model => ({ provider: group.id, model })));
         const currentIndex = visibleModels.findIndex(row => row.model.id === selected?.id);
         const activeIndex = Math.min(highlightedIndex ?? Math.max(0, currentIndex), visibleModels.length - 1);
-        const hasResolution = !!active && active.resolutionEnabled !== false && Array.isArray(active.resolutions) && active.resolutions.length > 0;
+        const visibleTiers = model => (model?.showResolution ?? model?.resolutionEnabled) === false ? [] : model?.resolutions || [];
+        const usesDefaults = model => model?.showResolution != null || !!model?.defaults;
+        const defaultTier = model => model?.defaults?.resolution ?? visibleTiers(model)[0] ?? '';
+        const tiers = visibleTiers(active);
+        const hasResolution = !!tiers.length;
+        const choices = tiers;
+        const currentTier = choices.includes(selected?.resolution) ? selected.resolution : defaultTier(active);
+        const currentLabel = currentTier;
         const displayName = active?.name || (selectedOff ? names.off() : names.model());
         const mode = active ? 'active' : selectedOff ? 'off' : loading ? 'loading' : 'off';
         const close = (restoreFocus = false) => {
@@ -139,12 +146,13 @@ function createImagenModelSelect({ R, ui, createPortal, t: text, glyph }) {
         };
         const chooseModel = model => {
             if (model.synthetic) return commit({ id: 'off', resolution: '' });
-            const tiers = model.resolutionEnabled === false ? [] : model.resolutions || [];
-            const resolution = tiers.includes(selected?.resolution) ? selected.resolution : tiers[0] || '';
+            // A blank selection follows the model's settings. Do not pin a
+            // session override merely because the user switched models.
+            const resolution = active?.id === model.id && hasResolution && currentTier !== defaultTier(model) ? currentTier : usesDefaults(model) ? '' : defaultTier(model);
             commit({ id: model.id, resolution });
         };
         const chooseResolution = resolution => {
-            if (active) commit({ id: active.id, resolution });
+            if (active) commit({ id: active.id, resolution: usesDefaults(active) && resolution === defaultTier(active) ? '' : resolution });
         };
         useEffect(() => { setOpen(false); setPane('root'); setQuery(''); setHighlightedIndex(null); }, [sessionId]);
         useEffect(() => {
@@ -164,6 +172,16 @@ function createImagenModelSelect({ R, ui, createPortal, t: text, glyph }) {
                 setHighlightedIndex(null);
             }
         }, [showSearch]);
+        useEffect(() => {
+            if (!open || pane === 'model') return;
+            if ((pane === 'resolution' && !hasResolution) || !active) {
+                setPane(active ? 'root' : 'model');
+                return;
+            }
+            const menu = menuRef.current;
+            const current = menu?.querySelector?.('[aria-checked="true"]') || menu?.querySelector?.('button:not(:disabled)');
+            current?.focus();
+        }, [open, pane, hasResolution, active?.id]);
         useEffect(() => {
             if (!open || pane !== 'model')
                 return;
@@ -228,11 +246,11 @@ function createImagenModelSelect({ R, ui, createPortal, t: text, glyph }) {
             }
         };
         let rowIndex = 0;
-        const currentAria = loading && !active && !selectedOff ? names.loading() : `${names.model()} · ${displayName}${hasResolution ? ` · ${selected.resolution || active.resolutions[0]}` : ''}`;
+        const currentAria = loading && !active && !selectedOff ? names.loading() : `${names.model()} · ${displayName}${hasResolution ? ` · ${currentLabel}` : ''}`;
         const menu = open && R.createElement(MenuSurface, { ref: menuRef, id: `${id}-menu`, className: 'imn-ms-menu', style: anchorStyle, role: pane === 'model' ? 'group' : 'menu', 'aria-label': pane === 'resolution' ? names.resolution() : names.model(), 'aria-busy': loading },
             pane === 'root' && R.createElement(R.Fragment, null,
                 R.createElement('button', { type: 'button', role: 'menuitem', className: 'imn-ms-cell', onClick: () => drill('model') }, R.createElement('span', { className: 'imn-ms-cellLabel' }, names.model()), R.createElement('span', { className: 'imn-ms-cellValue' }, displayName), R.createElement(IconChevronRightOutlineRegular, { className: 'imn-ms-cellChevron' })),
-                hasResolution && R.createElement('button', { type: 'button', role: 'menuitem', className: 'imn-ms-cell', onClick: () => drill('resolution') }, R.createElement('span', { className: 'imn-ms-cellLabel' }, names.resolution()), R.createElement('span', { className: 'imn-ms-cellValue' }, selected.resolution || active.resolutions[0]), R.createElement(IconChevronRightOutlineRegular, { className: 'imn-ms-cellChevron' }))),
+                hasResolution && R.createElement('button', { type: 'button', role: 'menuitem', className: 'imn-ms-cell', onClick: () => drill('resolution') }, R.createElement('span', { className: 'imn-ms-cellLabel' }, names.resolution()), R.createElement('span', { className: 'imn-ms-cellValue' }, currentLabel), R.createElement(IconChevronRightOutlineRegular, { className: 'imn-ms-cellChevron' }))),
             pane === 'model' && R.createElement(R.Fragment, null,
                 showSearch && R.createElement('div', { className: 'imn-ms-searchRow' }, R.createElement(Input, { ref: searchRef, className: clsx('imn-ms-search', query && 'imn-ms-searchWithQuery'), type: 'text', role: 'searchbox', 'aria-controls': `${id}-models`, 'aria-activedescendant': activeIndex >= 0 ? `${id}-model-${activeIndex}` : undefined, 'aria-label': names.search(), placeholder: names.search(), value: query, readOnly: loading, onChange: event => changeQuery(event.target.value) }), query && R.createElement('button', { type: 'button', className: 'imn-ms-searchClear', 'aria-label': names.clear(), disabled: loading, onClick: () => { changeQuery(''); searchRef.current?.focus(); } }, R.createElement(IconCloseFillRegular, null))),
                 loading && R.createElement('div', { className: 'imn-ms-status', role: 'status' }, names.loading()),
@@ -249,13 +267,14 @@ function createImagenModelSelect({ R, ui, createPortal, t: text, glyph }) {
                 })),
                 !loading && !error && (available.length === 0 ? R.createElement('div', { className: 'imn-ms-empty', role: 'status' }, names.empty()) : !visibleModels.length ? R.createElement('div', { className: 'imn-ms-empty', role: 'status' }, names.noResults()) : null)),
             pane === 'resolution' && hasResolution && R.createElement(R.Fragment, null,
+                R.createElement('button', { type:'button', role:'menuitem', className:'imn-ms-cell imn-ms-back', onClick:back }, glyph('left',16), label('返回','Back')),
                 error && R.createElement('div', { className: 'imn-ms-error', role: 'alert' }, R.createElement('span', null, typeof error === 'string' ? error : error.message || String(error)), R.createElement('button', { type: 'button', className: 'imn-ms-retry', onClick: onRetry }, names.retry())),
-                R.createElement('div', { className: clsx('imn-ms-groups', 'scrollable') }, ...active.resolutions.map(resolution => R.createElement('button', { key: resolution, type: 'button', role: 'menuitemradio', 'aria-checked': selected?.resolution === resolution, className: clsx('imn-ms-option', selected?.resolution === resolution && 'imn-ms-selected'), disabled: loading, onClick: () => chooseResolution(resolution) }, R.createElement('span', { className: 'imn-ms-optionCopy' }, R.createElement('span', { className: 'imn-ms-modelName' }, resolution)), R.createElement('span', { className: 'imn-ms-check' }, selected?.resolution === resolution ? R.createElement(IconCheckOutlineRegular, null) : null))))));
+                R.createElement('div', { className: clsx('imn-ms-groups', 'scrollable') }, ...choices.map(resolution => R.createElement('button', { key: resolution, type: 'button', role: 'menuitemradio', 'aria-checked': currentTier === resolution, className: clsx('imn-ms-option', currentTier === resolution && 'imn-ms-selected'), disabled: loading, onClick: () => chooseResolution(resolution) }, R.createElement('span', { className: 'imn-ms-optionCopy' }, R.createElement('span', { className: 'imn-ms-modelName' }, resolution)), R.createElement('span', { className: 'imn-ms-check' }, currentTier === resolution ? R.createElement(IconCheckOutlineRegular, null) : null))))));
         return R.createElement('div', { ref: rootRef, className: clsx('imn-ms-root', 'imn-composer'), 'data-state': mode, onKeyDown, onBlur: event => { if (event.relatedTarget instanceof Node && (rootRef.current?.contains(event.relatedTarget) || menuRef.current?.contains(event.relatedTarget))) return; close(); } },
             R.createElement('button', { ref: triggerRef, type: 'button', className: 'imn-ms-trigger', 'data-state': mode, style: anchorStyle, 'aria-label': currentAria, 'aria-haspopup': 'menu', 'aria-expanded': open, 'aria-controls': open ? `${id}-menu` : undefined, title: currentAria, 'aria-busy': loading, onClick: () => open ? close(true) : enter() },
                 glyph(mode === 'off' ? 'image-off' : 'image', 16, 'imn-ms-triggerIcon'),
                 R.createElement('span', { className: 'imn-ms-triggerLabel' }, displayName),
-                hasResolution && R.createElement('span', { className: 'imn-ms-triggerEffort' }, selected.resolution || active.resolutions[0]),
+                hasResolution && !!currentTier && R.createElement('span', { className: 'imn-ms-triggerEffort' }, currentTier),
                 loading ? R.createElement(StateDot, { state: 'ongoing' }) : R.createElement(IconChevronDownOutlineRegular, { className: clsx('imn-ms-chevron', open && 'imn-ms-chevronOpen') })),
             menu && createPortal(menu, document.body));
     };

@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "Imagen image generation",
-    "description": "Generate and edit images with OpenAI-compatible APIs or configured ComfyUI workflows.",
+    "title": "Imagen images and video",
+    "description": "Generate images, GIFs, SVGs and video with OpenAI, Gemini, Grok or configured ComfyUI workflows.",
     "detail": "docs/DETAIL.md"
   },
   "settings": { "title": "Imagen settings" }

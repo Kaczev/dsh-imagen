@@ -42,13 +42,31 @@ function createImagenToolViews({R, t, glyph, base, request, post, query, sheet})
       const key = refId(ref);
       return key && url('image',sessionId,id,key);
     }
-    if (animations.length || record.images_are === 'first_frames') return animations.flatMap((animation,i) => {
+    const assets = animations.flatMap((animation,i) => {
       const file = animation?.file;
       const key = refId(file), name = string(file?.name);
       if (!key || !name) return [];
       const ref = reference(refs[i]);
       return [{key, type:'gif', name, poster:poster(ref), src:url('animation',sessionId,id,key), ref, durationMs:animation.durationMs, frameCount:animation.frameCount}];
     });
+    for (const item of array(record.media)) {
+      const file = item?.file, key = refId(file), name = string(file?.name), type = item?.kind;
+      if (!key || !name || !['image','svg','layer','video','gif'].includes(type)) continue;
+      const ref = reference(item.preview), cover = poster(ref);
+      const original = url('media',sessionId,id,key);
+      const download = original + '&download=1';
+      const src = type === 'video' || type === 'gif' ? original : cover;
+      const asset = {key,type,name,ref,poster:cover,src,download,width:item.width,height:item.height,
+        durationMs:item.durationMs,frameCount:item.frameCount};
+      if (type === 'layer') {
+        const previous = assets.at(-1);
+        const layer = {name,download};
+        if (previous?.layers && !cover) { previous.layers.push(layer); continue; }
+        asset.layers = [layer];
+      }
+      assets.push(asset);
+    }
+    if (assets.length || record.images_are === 'first_frames') return assets;
     return refs.flatMap((item,i) => {
       const key = refId(item);
       if (!key) return [];
@@ -153,7 +171,9 @@ function createImagenToolViews({R, t, glyph, base, request, post, query, sheet})
       default: return '';
     }
   }
-  function countLabel(count,gif) {
+  function countLabel(count,gif,video,layers) {
+    if (video) return t(`${count} 个视频`,`${count} video${count===1?'':'s'}`);
+    if (layers) return t(`${count} 个图层`,`${count} layer${count===1?'':'s'}`);
     return gif ? t(`${count} 个 GIF`,`${count} GIF${count===1?'':'s'}`) : t(`${count} 张`,`${count} image${count===1?'':'s'}`);
   }
 
@@ -269,20 +289,26 @@ function createImagenToolViews({R, t, glyph, base, request, post, query, sheet})
       if (!node.open) node.showModal();
       return ()=>{if (node.open) node.close();if (returnTo?.isConnected) returnTo.focus({preventScroll:true});};
     },[returnTo]);
-    const title = item.type === 'frame' ? t(`抽样帧 · ${item.timeMs} 毫秒`,`Sampled frame · ${frameTime(item.timeMs)}`) : item.name;
-    const download = item.type === 'gif' ? t('下载 GIF','Download GIF') : t('下载图片','Download image');
+    const video = item.type === 'video';
+    const title = item.type === 'frame' ? t(`抽样帧 · ${item.timeMs} 毫秒`,`Sampled frame · ${frameTime(item.timeMs)}`)
+      : item.layers ? t('合成预览','Composite preview') : item.name;
+    const download = item.type === 'gif' ? t('下载 GIF','Download GIF') : video ? t('下载视频','Download video')
+      : item.type === 'svg' ? t('下载 SVG','Download SVG') : item.download ? t('下载原图','Download original') : t('下载图片','Download image');
     function handleKey(event) {
-      if (items.length < 2 || !['ArrowLeft','ArrowRight'].includes(event.key) || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.target?.tagName === 'VIDEO' || items.length < 2 || !['ArrowLeft','ArrowRight'].includes(event.key) || event.altKey || event.ctrlKey || event.metaKey) return;
       event.stopPropagation();event.preventDefault();move(event.key === 'ArrowLeft' ? -1 : 1);
     }
-    return h('dialog',{ref:dialog,className:'imn-tool-viewer','data-gallery':items.length>1||undefined,'aria-labelledby':titleId,onKeyDown:handleKey,
+    return h('dialog',{ref:dialog,className:'imn-tool-viewer','data-gallery':items.length>1||undefined,'data-video':video||undefined,'aria-labelledby':titleId,onKeyDown:handleKey,
       onCancel:e=>{e.preventDefault();close();},onClick:e=>{if (e.target === e.currentTarget) close();}},
       h('div',{className:'imn-tool-viewerInner'},
         h('div',{className:'imn-tool-viewerTop'},h('h2',{id:titleId,title},title),
-          item.type !== 'frame' && h('a',{className:'imn-tool-action',href:item.src,download:item.name,'aria-label':`${download}: ${item.name}`},icon('download',14),download),
+          item.type !== 'frame' && !item.layers && h('a',{className:'imn-tool-action',href:item.download || item.src,download:item.name,'aria-label':`${download}: ${item.name}`},icon('download',14),download),
           h('button',{className:'imn-tool-viewerButton',type:'button',autoFocus:true,onClick:close,'aria-label':t('关闭预览','Close preview')},icon('close'))),
-        h('div',{className:'imn-tool-stage'},failed === item.src ? h('p',{role:'status'},t('无法打开预览。','Preview unavailable.'))
+        h('div',{className:'imn-tool-stage'},!item.src || failed === item.src ? h('p',{role:'status'},t('无法打开预览。','Preview unavailable.'))
+          : video ? h('video',{key:item.src,src:item.src,poster:item.poster,controls:true,playsInline:true,preload:'metadata','aria-label':title,onError:()=>setFailed(item.src)})
           : h('img',{key:item.src,src:item.src,alt:title,decoding:'async',onError:()=>setFailed(item.src)})),
+        item.layers && h('div',{className:'imn-tool-layers','aria-label':t('下载各图层','Download layers')},
+          ...item.layers.map(({name,download},i)=>h('a',{key:i,className:'imn-tool-action',title:name,href:download,download:name},icon('download',14),t(`图层 ${i+1}`,`Layer ${i+1}`)))),
         items.length > 1 && h('div',{className:'imn-tool-viewerNav'},
           h('button',{className:'imn-tool-viewerButton',type:'button',onClick:()=>move(-1),'aria-label':t('上一张','Previous image')},icon('left')),
           h('span',{role:'status'},`${index+1} / ${items.length}`),
@@ -291,7 +317,7 @@ function createImagenToolViews({R, t, glyph, base, request, post, query, sheet})
 
   function dimensions(ref) {return ref?.width > 0 && ref?.height > 0 ? `${ref.width} × ${ref.height}` : null;}
   function meta(item) {
-    return [dimensions(item.ref), Number.isFinite(item.durationMs) ? t(`${item.durationMs/1000} 秒`,`${item.durationMs/1000} s`) : null,
+    return [dimensions(item) || dimensions(item.ref), Number.isFinite(item.durationMs) ? t(`${item.durationMs/1000} 秒`,`${item.durationMs/1000} s`) : null,
       Number.isFinite(item.frameCount) ? t(`${item.frameCount} 帧`,`${item.frameCount} frames`) : null].filter(Boolean).join(' · ');
   }
 
@@ -317,14 +343,18 @@ function createImagenToolViews({R, t, glyph, base, request, post, query, sheet})
     const state = useTask(generation ? route : null,record,sessionId,id);
     const {task} = state;
     const status = task.status;
-    const assets = generation && route && status === 'completed' ? media(task,images,sessionId,id) : [];
     const frames = !foreign && action === 'frames' ? frameRecords(record,images) : [];
-    const gif = array(task.animations).length > 0 || task.images_are === 'first_frames' || (task.output_type ?? record.output_type ?? block?.args?.text('type')) === 'gif';
+    const outputs = array(task.media).filter(item=>refId(item?.file));
+    const format = outputs[0]?.kind ?? task.output_type ?? record.output_type ?? block?.args?.text('type');
+    const video = format === 'video';
+    const gif = !video && (array(task.animations).length > 0 || task.images_are === 'first_frames' || format === 'gif');
     const key = route ? anchorKey(sessionId,id) : null;
     const locate = useAnchor(action === 'get' && status === 'completed' && !block?.isError ? key : null);
+    const showResult = generation || (action === 'get' && !locate && outputs.length);
+    const assets = showResult && route && status === 'completed' ? media(task,images,sessionId,id) : [];
     const hasAssets = assets.length > 0 && !block?.isError;
     R.useEffect(()=>{
-      if (!key || !hasAssets) return;
+      if (!generation || !key || !hasAssets) return;
       const reveal = () => {
         setFolded(false);
         rowRef.current?.scrollIntoView({block:'nearest'});
@@ -332,7 +362,7 @@ function createImagenToolViews({R, t, glyph, base, request, post, query, sheet})
       };
       anchors.set(key,reveal);changed(key);
       return ()=>{if (anchors.get(key) === reveal) {anchors.delete(key);changed(key);}};
-    },[key,hasAssets]);
+    },[key,hasAssets,generation]);
 
     const why = foreign ? t('任务属于另一个会话。','Task belongs to another session.') : string(task.error) || failure || state.issue?.message;
     const failed = foreign || status === 'failed' || !!block?.isError || !!state.issue;
@@ -340,15 +370,16 @@ function createImagenToolViews({R, t, glyph, base, request, post, query, sheet})
     const warning = !failed && status === 'completed' && ['generate','get'].includes(action) ? warningText(task.warning) : '';
     const hasDetails = failed && !!why || goodFrames || (!!warning && !hasAssets);
     const expandAssets = hasAssets && !folded;
-    const heading = action === 'generate' ? (gif ? t('生成 GIF','Generate GIF') : t('生成图片','Generate images'))
-      : action === 'frames' ? t('抽取 GIF 帧','Sample GIF frames') : action === 'cancel' ? t('取消任务','Cancel task') : t('查询任务','Check task');
-    const leading = {generate:'image',frames:'film',cancel:'stop',get:'list'}[action];
-    const count = array(gif ? task.animations : task.images).filter(item=>gif ? refId(item?.file) : refId(item)).length;
+    const heading = action === 'generate' ? (video ? t('生成视频','Generate video') : gif ? t('生成 GIF','Generate GIF') : t('生成图片','Generate images'))
+      : action === 'frames' ? t('抽取画面','Sample frames') : action === 'cancel' ? t('取消任务','Cancel task') : t('查询任务','Check task');
+    const leading = {generate:video?'film':'image',frames:'film',cancel:'stop',get:'list'}[action];
+    const count = outputs.length + array(task.animations).filter(item=>refId(item?.file)).length || array(task.images).filter(refId).length;
     let caption = foreign ? why : failed ? (state.issue ? state.issue.cancel ? t('取消请求失败','Cancellation request failed') : t('无法读取任务状态','Could not check task status')
       : action === 'get' && block?.isError ? t('查询失败','Task check failed') : action === 'cancel' && block?.isError ? t('取消请求失败','Cancellation request failed') : statusText('failed',action))
       : goodFrames ? t(`已抽取 ${frames.length} 帧`,`Sampled ${frames.length} frame${frames.length===1?'':'s'}`) : statusText(status,action);
     if (warning) caption = t('部分成功','Partial success');
-    if (!failed && status === 'completed' && count && ['generate','get'].includes(action)) caption += ` · ${countLabel(count,gif)}`;
+    if (status==='cancelled' && task.error?.includes('Local wait cancelled')) caption=t('已停止等待，服务商仍可能计费','Stopped waiting. Provider charges may still apply.');
+    if (!failed && status === 'completed' && count && ['generate','get'].includes(action)) caption += ` · ${countLabel(count,gif,video,format==='layer')}`;
     if (!caption) caption = phase === 'preparing' ? t('准备中','Preparing') : phase === 'result' ? '' : generation ? t('生成中','Generating') : t('处理中','Working');
     const cancelable = generation && route && !foreign && ['queued','running'].includes(status) && (!state.issue || state.issue.cancel);
     const cancelLabel = state.pending ? t('正在请求取消…','Requesting cancellation…') : t('请求取消','Request cancellation');
@@ -370,10 +401,14 @@ function createImagenToolViews({R, t, glyph, base, request, post, query, sheet})
           : cancelable ? h('button',{type:'button',className:'imn-tool-action',onClick:state.cancel,disabled:state.pending},cancelLabel) : null}),
       expandable && h('div',{id:bodyId,className:'imn-tool-body',hidden:!expanded},
         expandAssets && h('ul',{className:'imn-tool-assets'},...assets.map((item,i)=>h('li',{key:`${item.key}:${i}`,className:'imn-tool-asset'},
-          h(Tile,{src:item.poster,animation:item.type==='gif'?item.src:undefined,suspendMotion:!!viewer,gif:item.type==='gif',metadata:meta(item),fallback:item.type==='gif'?'film':'image-off',label:item.type==='gif'?t(`打开 GIF 预览：${item.name}`,`Open GIF preview: ${item.name}`):t(`查看图片：${item.name}`,`View image: ${item.name}`),index:assets.length > 1 ? i+1 : undefined,open:e=>openAsset(e,i)})))),
+          h(Tile,{src:item.poster,animation:item.type==='gif'?item.src:undefined,suspendMotion:!!viewer,gif:item.type==='gif'||item.type==='video',metadata:meta(item),fallback:['gif','video'].includes(item.type)?'film':'image-off',
+            label:item.type==='gif'?t(`打开 GIF 预览：${item.name}`,`Open GIF preview: ${item.name}`)
+              :item.type==='video'?t(`打开视频：${item.name}`,`Open video: ${item.name}`)
+              :item.layers?t('查看合成预览并下载图层','View composite and download layers')
+              :t(`查看图片：${item.name}`,`View image: ${item.name}`),index:assets.length > 1 ? i+1 : undefined,open:e=>openAsset(e,i)})))),
         expanded && warning && h('p',{className:'imn-tool-warning'},warning),
         detailsOpen && failed && why && h('p',{className:'imn-tool-error'},why),
-        detailsOpen && goodFrames && h('ul',{className:'imn-tool-frames','aria-label':t('按时间排列的 GIF 抽样帧','GIF samples in time order')},...frames.map((item,index)=>h('li',{key:item.key},h(FrameTile,{item,index,loadImage,open:openFrame}))))),
+        detailsOpen && goodFrames && h('ul',{className:'imn-tool-frames','aria-label':t('按时间排列的抽样帧','Samples in time order')},...frames.map((item,index)=>h('li',{key:item.key},h(FrameTile,{item,index,loadImage,open:openFrame}))))),
       viewer && h(Viewer,{items:viewer,index:preview.index,returnTo:preview.returnTo,close,move:delta=>setPreview(p=>({...p,index:(p.index+delta+viewer.length)%viewer.length}))}));
   }
 

@@ -2,6 +2,112 @@
 window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
   const R=require('react'), h=R.createElement, {createPortal}=require('react-dom');
   const pkg='@kaczev/dsh-imagen', base='./api/imagen/';
+  const {PROFILES,profileFor,resolveProfile,normalizeProfile,defaultResolution,defaultRatio}=(()=>{
+// Shared verbatim with the settings client. Protocols own wire constraints;
+// profiles are editable data, not a list of supported model identifiers.
+const mediaRatios = ['1:1','4:3','3:4','3:2','2:3','16:9','9:16','21:9'];
+const basicCaps = {outputTypes:['image'],resolutions:[1024],ratios:mediaRatios,customSize:true,customRatio:true,maxCount:4,maxImages:16};
+const grokCaps = {outputTypes:['image'],resolutions:['1k','1.5k','2k'],ratios:[...mediaRatios,'9:19.5','19.5:9','9:20','20:9','1:2','2:1','5:2','auto'],quality:['low','medium'],maxCount:10,maxImages:5,async:true};
+const backgroundModes = ['auto','opaque','transparent'];
+const PROFILES = {
+  basic:{protocol:'openai',capabilities:basicCaps,defaults:{count:1}},
+  gpt:{protocol:'openai',capabilities:{...basicCaps,outputTypes:['image','gif','svg'],resolutions:[1024,1536,2048],maxCount:10,
+    quality:['low','medium','high','xhigh','max'],complexity:['low','medium','high'],background:backgroundModes,format:['png','jpeg','webp'],
+    compression:true,mask:true,markup:true,maxFrames:16,minFrameDuration:20,maxFrameDuration:2000},defaults:{count:1}},
+  gemini:{protocol:'gemini',capabilities:{outputTypes:['image','svg'],resolutions:['1K','2K','4K','8K'],customSize:true,
+    ratios:['1:8','1:4','1:1','2:3','3:2','3:4','4:3','4:5','5:4','9:16','16:9','21:9','4:1','8:1'],maxCount:1,maxImages:14,
+    task:['upscale','layers'],mask:true,background:backgroundModes,complexity:['minimal','medium','high'],format:['png','jpeg'],compression:true},defaults:{}},
+  grok:{protocol:'grok-image',capabilities:grokCaps,defaults:{count:1}},
+  quality:{protocol:'grok-image',capabilities:{...grokCaps,quality:['low']},defaults:{count:1,quality:'low'}},
+  video:{protocol:'grok-video',capabilities:{outputTypes:['video'],resolutions:['480p','720p','1080p'],referenceResolutions:['480p','720p'],ratios:[...mediaRatios,'5:2'],
+    maxImages:14,minDuration:1,maxDuration:15,firstFrame:true,lastFrame:true,maxKeyframes:4,audio:true,maxVoices:3,customVoices:false},defaults:{}},
+};
+const mediaKnown = new Map([
+  ['gpt-image-2.6','basic'],['gpt-image-2.6-flare','gpt'],['gpt-image-2.6-sunburst','gpt'],['gemini-nano-banana-3','gemini'],
+  ['grok-imagine-image-2.0','grok'],['grok-imagine-image-quality','quality'],['grok-imagine-video-1.5','video'],
+]);
+const mediaProtocols = new Map([['openai','gpt'],['gemini','gemini'],['grok-image','grok'],['grok-video','video']]);
+function profileFor(id,protocol='openai') {
+  return structuredClone(PROFILES[mediaKnown.get(id) ?? (protocol==='openai' ? 'basic' : mediaProtocols.get(protocol) ?? 'basic')]);
+}
+function defaultResolution(tiers=[]) {
+  return tiers.find(v=>String(v)==='1024') ?? tiers.find(v=>/^1k$/i.test(v)) ?? tiers.find(v=>/^480p$/i.test(v)) ?? tiers[0];
+}
+function defaultRatio(ratios=[]) {
+  return ratios.includes('1:1') ? '1:1' : ratios[0];
+}
+const mediaRatioPattern = /^(?:[1-9]\d*(?:\.\d+)?|0\.\d*[1-9]\d*):(?:[1-9]\d*(?:\.\d+)?|0\.\d*[1-9]\d*)$/;
+function normalizeProfile({protocol,capabilities,defaults={}}) {
+  const allowed = PROFILES[mediaProtocols.get(protocol)]?.capabilities;
+  if (!allowed || !capabilities || typeof capabilities !== 'object' || Array.isArray(capabilities)) throw Error('Invalid media protocol or capabilities.');
+  const c = {};
+  for (const [key,sample] of Object.entries(allowed)) {
+    const v = capabilities[key];
+    if (v === undefined) continue;
+    if (Array.isArray(sample)) {
+      if (!Array.isArray(v) || v.length>128 || new Set(v).size!==v.length) throw Error(`Expected distinct ${key} options.`);
+      for (const item of v) {
+        if (key==='resolutions' && protocol==='openai' && Number.isSafeInteger(item) && item>0) continue;
+        if (typeof item!=='string' || !/^[\w.:-]{1,64}$/.test(item)) throw Error(`Invalid ${key} option.`);
+        if (['outputTypes','task','format','background'].includes(key) && !sample.includes(item)) throw Error(`Unsupported ${key} option: ${item}.`);
+        if (key==='ratios' && item!=='auto' && !mediaRatioPattern.test(item)) throw Error('Invalid aspect ratio.');
+        if (key==='resolutions' && protocol==='openai' && !/^(?:auto|[1-9]\d*(?:x[1-9]\d*)?)$/.test(item)) throw Error('Expected a pixel count or WIDTHxHEIGHT.');
+      }
+      c[key] = key==='quality' ? v.filter(value=>value!=='auto') : [...v];
+    } else if (typeof sample==='boolean' && typeof v==='boolean') c[key]=v;
+    else if (typeof sample==='number' && Number.isSafeInteger(v) && v>=0 && v<=1000000) c[key]=v;
+    else throw Error(`Invalid capability: ${key}.`);
+  }
+  if (!c.outputTypes?.length) throw Error('Select at least one output type.');
+  // Older presets could store an automatic tier as well as an automatic default.
+  if (c.resolutions?.includes('auto')) {
+    c.resolutions=c.resolutions.filter(v=>v!=='auto');
+    if (!c.resolutions.length && protocol==='openai') c.resolutions=[1024];
+    if (c.referenceResolutions) c.referenceResolutions=c.referenceResolutions.filter(v=>v!=='auto');
+  }
+  if (c.maxCount===0 || c.maxCount>100 || c.maxImages>128 || (protocol==='gemini' && c.maxCount>1)) throw Error('Invalid image count limit.');
+  if (c.minDuration>c.maxDuration || c.minFrameDuration>c.maxFrameDuration || c.maxFrames===1 ||
+    ['minDuration','maxDuration','maxFrames','minFrameDuration','maxFrameDuration'].some(key=>c[key]===0)) throw Error('Invalid media duration or frame range.');
+  if (protocol==='grok-video' && !c.audio) { c.maxVoices=0; c.customVoices=false; }
+  if (c.referenceResolutions?.some(v=>!c.resolutions?.includes(v))) throw Error('Reference resolutions must be supported video resolutions.');
+  if (!c.maxImages) {
+    for (const key of ['mask','markup']) if (key in c) c[key]=false;
+    if (c.task) c.task=[];
+  }
+  if (c.maxDuration && !c.minDuration) c.minDuration=1;
+  if (c.maxFrameDuration && !c.minFrameDuration) c.minFrameDuration=1;
+  if (!c.outputTypes.includes('gif')) for (const key of ['maxFrames','minFrameDuration','maxFrameDuration']) delete c[key];
+  if (!c.format?.some(v=>v==='jpeg'||v==='webp') && c.compression) c.compression=false;
+  const clean = {};
+  for (const key of ['quality','complexity','resolution','count','duration','audio','background','format','aspect_ratio']) {
+    const v = defaults?.[key];
+    if (v===undefined || v==='' || (key==='resolution'||key==='quality') && v==='auto') continue;
+    const list = c[key==='resolution'?'resolutions':key==='aspect_ratio'?'ratios':key];
+    const valid = Array.isArray(list) ? list.includes(v) : key==='count' ? Number.isSafeInteger(v)&&v>0&&v<=c.maxCount
+      : key==='duration' ? Number.isSafeInteger(v)&&v>=(c.minDuration||1)&&v<=c.maxDuration : key==='audio'&&c.audio&&typeof v==='boolean';
+    if (!valid) throw Error(`Invalid default for ${key}.`);
+    clean[key]=v;
+  }
+  if (c.resolutions?.length) clean.resolution??=defaultResolution(c.resolutions);
+  if (c.ratios?.length && !/^\d+x\d+$/.test(clean.resolution)) clean.aspect_ratio??=defaultRatio(c.ratios);
+  if (clean.background==='transparent' && clean.format==='jpeg') throw Error('Transparent backgrounds require PNG or WebP.');
+  if (/^\d+x\d+$/.test(clean.resolution) && clean.aspect_ratio) {
+    const [w,h]=clean.resolution.split('x').map(Number);
+    const [x,y]=clean.aspect_ratio.split(':').map(Number);
+    if (protocol==='gemini' || w*y!==h*x) throw Error('Default resolution and aspect ratio conflict.');
+  }
+  return {protocol,capabilities:c,defaults:clean};
+}
+function resolveProfile(model,protocol='openai') {
+  if (model.capabilities) return normalizeProfile({...model,protocol:model.protocol||protocol});
+  if (model.protocol) return normalizeProfile({...profileFor('',model.protocol),defaults:model.defaults});
+  const resolutions = model.resolutions ?? [1024];
+  return normalizeProfile({protocol:'openai',capabilities:{...basicCaps,resolutions,ratios:model.ratios??mediaRatios,
+    outputTypes:model.outputTypes??['image'],maxImages:model.supportsImages?16:0,
+    ...(model.outputTypes?.includes('gif') && {maxFrames:16,minFrameDuration:20,maxFrameDuration:2000})},defaults:{resolution:resolutions[0],count:2}});
+}
+    return {PROFILES,profileFor,resolveProfile,normalizeProfile,defaultResolution,defaultRatio};
+  })();
   const css=`
     .imn,.imn-menu,.imn-composer{color:var(--dsw-alias-label-primary);font:inherit;min-width:0}
     .imn *,.imn-menu *,.imn-composer *{box-sizing:border-box}
@@ -28,7 +134,7 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
     [data-composer-card] div:has(>.imn-composer)>:not(.imn-composer){flex:0 1 auto;max-width:100%}
     .imn-composer{display:flex;justify-content:flex-end;flex:1 0 104px;width:104px;min-width:min(104px,100%);max-width:190px;container-type:inline-size}
     .imn-composer[data-state=off]{min-width:32px;width:32px;flex-basis:32px;max-width:100px}
-    @media(hover:hover){.imn :where(button:not([class]),button[class=""],button[class^="imn-"]:not([class^="imn-ms-"])):not(:disabled):hover{background:var(--dsw-alias-interactive-bg-hover)}.imn .imn-primary:hover{background:var(--dsw-alias-button-primary-hover)}}` + "\n/* Adapted from deepseek-ai/deepseek-harness, dsh-v0.2.2-rc.5 (9c2670d3), packages/client/ui-model-selection/src/client/ModelSelect.tsx. MIT; see DEEPSEEK-LICENSE. */\n.imn-ms-root {\n  position: relative;\n  min-width: 0;\n}\n\n/* Figma 313:14108 ToggleButton: 13/20 regular secondary label, 4px gap,\n   12px caption chevron; 28px chip height matches the sibling Plan /\n   Read-only selects in the same tool row. */\n.imn-ms-trigger {\n  anchor-name: var(--dsh-model-anchor);\n  display: flex;\n  align-items: center;\n  gap: 4px;\n  min-width: 0;\n  /* Preferred width: the composer measures this expanded seat against the\n     space the other controls leave, so the cap must not shrink with the row.\n     A row-relative cap would let the measured demand fall with the available\n     width, and the expanded text would then always fit. */\n  max-width: 360px;\n  height: 28px;\n  padding: 0 4px 0 8px;\n  border: none;\n  /* Rounded chip chrome, matching the sibling permission trigger. */\n  border-radius: var(--dsw-radius-sm);\n  outline: none;\n  background: transparent;\n  color: var(--dsw-alias-label-secondary);\n  font-size: 13px;\n  line-height: 20px;\n  font-weight: 400;\n  cursor: pointer;\n}\n\n@media (hover: hover) {\n  .imn-ms-trigger:hover:not(:disabled) {\n    background: var(--dsw-alias-interactive-bg-hover);\n  }\n}\n\n.imn-ms-trigger:focus-visible:not([data-selection-focus]) {\n  box-shadow: 0 0 0 2px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));\n}\n\n.imn-ms-trigger:disabled {\n  color: var(--dsw-alias-label-dimmed);\n  cursor: default;\n}\n\n.imn-ms-triggerLabel {\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n/* Effort value beside the model name (mock's 'High': same 13/20/400, caption\n   tone). Adaptive priority: the huge shrink factor makes the effort absorb\n   all deficit first — it ellipsizes away to nothing before the model name\n   loses a single pixel, and the chevron stays snug throughout. */\n.imn-ms-triggerEffort {\n  flex-shrink: 1000;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  color: var(--dsw-alias-label-caption);\n}\n\n/* The Models glyph replaces the text when the composer row cannot fit it. */\n.imn-ms-triggerIcon {\n  display: var(--dsh-composer-model-icon-display, none);\n  flex: 0 0 auto;\n}\n\n/* The composer measures expanded row demand and owns these display variables.\n   Outside a composer, the trigger retains its text. */\n.imn-ms-triggerLabel,\n.imn-ms-triggerEffort {\n  display: var(--dsh-composer-model-text-display, block);\n}\n\n.imn-ms-chevron {\n  flex: 0 0 auto;\n  color: var(--dsw-alias-label-caption);\n  transition: transform 120ms ease;\n}\n\n.imn-ms-chevronOpen {\n  transform: rotate(180deg);\n}\n\n/* The body portal escapes overflow ancestors. CSS anchors keep the card above\n   its trigger; layout viewport bounds do not shrink during pinch zoom. */\n.imn-ms-menu {\n  box-sizing: border-box;\n  position: fixed;\n  position-anchor: var(--dsh-model-anchor);\n  top: max(12px, var(--dsh-frame-overlay-top, 12px));\n  left: 12px;\n  /* Anchor insets stay linear because scroll compensation runs after layout. */\n  right: anchor(right);\n  bottom: calc(anchor(top) + 8px);\n  align-self: safe end;\n  justify-self: safe end;\n  margin: 0;\n  z-index: 1100;\n  display: flex;\n  flex-direction: column;\n  /* Rows size the card up to its visible bounds; longer names ellipsize. */\n  width: fit-content;\n  height: fit-content;\n  min-width: min(240px, calc(100vw - 24px));\n  max-width: min(420px, calc(100vw - 24px));\n  max-height: min(360px, calc(100dvh - 96px));\n  overflow: hidden;\n  padding: 4px;\n  /* Surface tokens match the Menu primitive card (ui-primitives\n   * Menu.module.css) so every dropdown reads as the same material. */\n  border: 0;\n  --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);\n  box-shadow: var(--dsw-elevation-prominent);\n  color: var(--dsw-alias-label-primary);\n  /* Elevated surface: the scrollbar thumb takes the l2 elevation tokens.\n     Declared here rather than on the scrolling `.imn-ms-groups` child so the\n     elevation choice sits with the surface; the custom properties inherit\n     down to whichever descendant actually scrolls (see ui-theme\n     styles/scrollbar.css for the rebinding contract). */\n  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);\n  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);\n}\n\n.imn-ms-status,\n.imn-ms-empty {\n  padding: 8px;\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.imn-ms-error,\n.imn-ms-warning {\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: 6px;\n  margin-bottom: 3px;\n  padding: 6px 7px;\n  border-radius: var(--dsw-radius-md);\n  background: var(--dsw-alias-interactive-bg-hover-danger);\n  color: var(--dsw-alias-state-error-primary);\n  font-size: 11px;\n  line-height: 16px;\n}\n\n.imn-ms-warning {\n  background: var(--dsw-alias-bg-module-platform);\n  color: var(--dsw-alias-state-warn-label);\n}\n\n.imn-ms-retry {\n  flex: 0 0 auto;\n  padding: 0;\n  border: none;\n  background: transparent;\n  color: inherit;\n  font: inherit;\n  font-weight: 600;\n  cursor: pointer;\n}\n\n.imn-ms-searchRow {\n  position: relative;\n  flex-shrink: 0;\n  margin: 2px 0 3px;\n}\n\n.imn-ms-searchRow .imn-ms-search {\n  display: flex;\n  height: auto;\n  padding: 5px 7px;\n  border: 0 solid transparent;\n  border-radius: var(--dsw-radius-md);\n  background: transparent;\n}\n\n.imn-ms-searchRow .imn-ms-searchWithQuery {\n  padding-right: 34px;\n}\n\n.imn-ms-searchClear {\n  position: absolute;\n  top: 50%;\n  right: 4px;\n  transform: translateY(-50%);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 24px;\n  height: 24px;\n  padding: 0;\n  border: none;\n  border-radius: 50%;\n  corner-shape: round;\n  background: transparent;\n  color: var(--dsw-alias-label-secondary);\n  cursor: pointer;\n}\n\n.imn-ms-searchClear:focus-visible {\n  outline: none;\n  background: var(--dsw-alias-interactive-bg-hover);\n}\n\n@media (hover: hover) {\n  .imn-ms-searchClear:hover {\n    outline: none;\n    background: var(--dsw-alias-interactive-bg-hover);\n  }\n}\n\n.imn-ms-searchRow .imn-ms-search:focus-within {\n  border-color: transparent;\n}\n\n.imn-ms-searchRow .imn-ms-search input {\n  padding: 0;\n  font-size: 12px;\n  line-height: normal;\n}\n\n@media (pointer: coarse) {\n  .imn-ms-searchRow .imn-ms-search input {\n    font-size: 16px;\n  }\n}\n\n.imn-ms-searchRow .imn-ms-search input::placeholder {\n  color: var(--dsw-alias-label-caption);\n}\n\n.imn-ms-groups:not([hidden]) {\n  min-height: 0;\n  overflow-x: hidden;\n  overflow-y: auto;\n}\n\n.imn-ms-option {\n  box-sizing: border-box;\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  width: auto;\n  min-width: 100%;\n  min-height: 34px;\n  padding: 5px 7px;\n  border: none;\n  border-radius: var(--dsw-radius-md);\n  outline: none;\n  background: transparent;\n  color: inherit;\n  text-align: left;\n  cursor: pointer;\n}\n\n.imn-ms-option:focus-visible,\n.imn-ms-optionActive:not(:disabled) {\n  background: var(--dsw-alias-interactive-bg-hover);\n}\n\n.imn-ms-modelOption {\n  max-width: 100%;\n}\n\n@media (hover: hover) {\n  .imn-ms-option:not(.imn-ms-modelOption):hover:not(:disabled) {\n    background: var(--dsw-alias-interactive-bg-hover);\n  }\n}\n\n/* Selection marker is the trailing check, not a fill — matches the Menu\n * primitive's selected treatment. */\n.imn-ms-selected {\n  background: transparent;\n}\n\n.imn-ms-option:disabled {\n  color: var(--dsw-alias-label-dimmed);\n  cursor: default;\n}\n\n.imn-ms-optionCopy {\n  display: flex;\n  flex: 1;\n  flex-direction: column;\n  min-width: 0;\n}\n\n.imn-ms-modelName {\n  overflow: hidden;\n  color: inherit;\n  font-size: 13px;\n  line-height: 18px;\n  font-weight: 400;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.imn-ms-badgedName {\n  display: inline-flex;\n  align-items: center;\n  max-width: 100%;\n  gap: 4px;\n  vertical-align: baseline;\n  white-space: nowrap;\n}\n\n.imn-ms-badgedNameText {\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n\n.imn-ms-badge {\n  flex: none;\n}\n\n.imn-ms-check {\n  display: grid;\n  place-items: center;\n  flex: 0 0 14px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.imn-ms-check svg {\n  width: 14px;\n  height: 14px;\n}\n\n/* Two-level root cells use the same compact rhythm as the model rows. */\n.imn-ms-cell {\n  box-sizing: border-box;\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  width: auto;\n  min-width: 100%;\n  height: 34px;\n  padding: 0 8px;\n  border: none;\n  border-radius: var(--dsw-radius-md);\n  background: transparent;\n  color: var(--dsw-alias-label-primary);\n  font-size: 13px;\n  line-height: 20px;\n  cursor: pointer;\n  text-align: left;\n  outline: none;\n}\n\n.imn-ms-cell:focus-visible {\n  background: var(--dsw-alias-interactive-bg-hover);\n}\n\n@media (hover: hover) {\n  .imn-ms-cell:hover {\n    background: var(--dsw-alias-interactive-bg-hover);\n  }\n}\n\n.imn-ms-cellLabel {\n  flex: 0 0 auto;\n  white-space: nowrap;\n}\n\n.imn-ms-cellValue {\n  flex: 1 1 auto;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  text-align: right;\n  color: var(--dsw-alias-label-tertiary);\n}\n\n.imn-ms-cellChevron {\n  flex: 0 0 auto;\n  width: 12px;\n  height: 12px;\n  color: var(--dsw-alias-menu-icon);\n}\n\n/* Imagen host trigger: preserve its image identity and compact label layout. */\n.imn-ms-root{display:flex;justify-content:flex-end;flex:1 0 104px;width:104px;min-width:min(104px,100%);max-width:190px;container-type:inline-size}\n.imn-ms-root[data-state=off]{min-width:32px;width:32px;flex-basis:32px;max-width:100px}\n.imn-ms-root .imn-ms-trigger{max-width:100%;padding-right:6px;flex:1 1 auto}\n.imn-ms-root .imn-ms-triggerIcon{display:block;flex:0 0 16px}\n.imn-ms-root .imn-ms-triggerLabel{display:block;flex:1 1 auto}\n.imn-ms-root .imn-ms-triggerEffort{flex:none}\n@container (max-width:110px){.imn-ms-root .imn-ms-chevron{display:none}}\n@container (max-width:60px){.imn-ms-root[data-state=off] .imn-ms-triggerLabel{display:none}}\n/* The menu is portaled into body, so anchor to its own trigger variables. */\n.imn-ms-menu{position:fixed;inset:max(12px,var(--dsh-frame-overlay-top,12px)) anchor(right) calc(anchor(top) + 8px) 12px}\n" + "\n/* Adapted from DSH ui-settings-models through 0.3.0-rc.4, ModelsSection.module.css. MIT. */\n.imn-settings .imn-provider-head { flex-wrap: wrap; }\n.imn-settings .imn-providers { gap: 12px; }\n.imn-settings .imn-card { gap: 16px; }\n.imn-card[data-open] {\n  --editor-inset: 16px;\n  --editor-end: 14px;\n  overflow: clip;\n  border-color: transparent;\n  background: var(--dsw-alias-bg-module-platform);\n  padding: 14px 16px;\n}\n.imn-card[data-open] .imn-editor { background: none; padding: 0; }\n.imn-editor :is(input, select, button) { scroll-margin-bottom: 84px; }\n.imn-editor[data-footer-note] :is(input, select, button) { scroll-margin-bottom: 224px; }\n.imn-ms-editorFooter { display: flex; flex-direction: column; gap: 12px; }\n.imn-ms-editorNotes { display: flex; flex-direction: column; gap: 4px; min-width: 0; }\n.imn-ms-editorNotes:empty { display: none; }\n.imn-ms-editorActions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }\n.imn-ms-editorFooterSticky {\n  position: sticky;\n  bottom: 0;\n  z-index: 2;\n  flex-flow: row wrap;\n  align-items: center;\n  gap: 8px 12px;\n  margin: 0 calc(-1 * var(--editor-inset)) calc(-1 * var(--editor-end));\n  padding: 12px var(--editor-inset);\n  border-top: 0.5px solid var(--dsw-alias-border-l2);\n  background: var(--dsw-alias-bg-module-platform);\n}\n.imn-ms-editorFooterSticky::after {\n  content: '';\n  position: absolute;\n  top: 100%;\n  left: 0;\n  right: 0;\n  height: 100vh;\n  background: inherit;\n}\n.imn-ms-editorFooterSticky > .imn-ms-editorNotes { flex: 1 1 200px; }\n.imn-ms-editorFooterSticky > .imn-ms-editorActions { margin-left: auto; }\n.imn-ms-primaryButton, .imn-ms-secondaryButton {\n  box-sizing: border-box;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 4px;\n  height: 36px;\n  padding: 0 14px;\n  border: none;\n  border-radius: var(--dsw-radius-md);\n  font: inherit;\n  font-size: 14px;\n  line-height: 22px;\n  cursor: pointer;\n}\n.imn-ms-primaryButton {\n  background: var(--dsw-alias-button-primary-fill);\n  color: var(--dsw-alias-label-primary-foreground);\n}\n.imn-ms-secondaryButton {\n  border: 0.5px solid var(--dsw-alias-border-l3);\n  background: transparent;\n  color: var(--dsw-alias-label-primary);\n}\n@media (hover: hover) {\n  .imn-ms-primaryButton:hover:not(:disabled) { background: var(--dsw-alias-button-primary-hover); }\n  .imn-ms-secondaryButton:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover-solid); }\n  .imn-ms-keyToggle:hover:not(:disabled) { color: var(--dsw-alias-label-primary); }\n}\n.imn :is(.imn-ms-primaryButton,.imn-ms-secondaryButton,.imn-ms-iconButton):focus-visible {\n  outline: none;\n  box-shadow: 0 0 0 2px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));\n}\n.imn-settings [role='alert'], .imn-ms-notice { overflow-wrap: anywhere; }\n.imn-ms-notice { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-state-warn-label); }\n.imn-settings .imn-input[aria-invalid='true'] { border-color: var(--dsw-alias-state-error-primary); }\n.imn .imn-ms-savedNotice { color: var(--dsw-alias-state-success-primary); }\n.imn-ms-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }\n.imn-ms-fieldLabel {\n  display: inline-flex;\n  align-items: center;\n  gap: 10px;\n  font-size: 12px;\n  line-height: 18px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-secondary);\n}\n.imn-ms-keyInput { position: relative; }\n.imn-ms-keyDisplay { display: flex; align-items: center; gap: 4px; min-height: 32px; }\n.imn-ms-keyDisplay .imn-ms-iconButton { flex: none; }\n.imn-ms-keyDisplayValue {\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  font-size: 14px;\n  line-height: 22px;\n  color: var(--dsw-alias-label-primary);\n}\n.imn-ms-keyInput .imn-ms-keyInputFilled { padding-right: 40px; }\n.imn-ms-keyToggle {\n  position: absolute;\n  inset: 1px 1px 1px auto;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 32px;\n  padding: 0;\n  border: none;\n  border-radius: var(--dsw-radius-md);\n  background: none;\n  color: var(--dsw-alias-label-secondary);\n  cursor: pointer;\n}\n.imn .imn-ms-keyToggle:focus-visible {\n  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));\n  outline-offset: -2px;\n}\n\n.imn-ms-helpButton {\n  width: 16px;\n  height: 16px;\n  padding: 0;\n  border: 0.5px solid var(--dsw-alias-border-l3);\n  border-radius: 50%;\n  corner-shape: round;\n  background: transparent;\n  color: var(--dsw-alias-label-tertiary);\n  font: inherit;\n  font-size: 11px;\n  line-height: 15px;\n  text-align: center;\n  cursor: help;\n}\n\n.imn-ms-helpButton:focus-visible {\n  color: var(--dsw-alias-label-primary);\n  border-color: var(--dsw-alias-label-tertiary);\n}\n\n@media (hover: hover) {\n  .imn-ms-helpButton:hover {\n    color: var(--dsw-alias-label-primary);\n    border-color: var(--dsw-alias-label-tertiary);\n  }\n}\n\n\n.imn-ms-linkButton {\n  box-sizing: border-box;\n  display: inline-flex;\n  align-items: center;\n  height: 28px;\n  padding: 0 10px;\n  border: none;\n  border-radius: var(--dsw-radius-sm);\n  background: transparent;\n  color: var(--dsw-alias-label-tertiary);\n  font: inherit;\n  font-size: 12px;\n  line-height: 18px;\n  cursor: pointer;\n}\n\n@media (hover: hover) {\n  .imn-ms-linkButton:hover:not(:disabled) {\n    background: var(--dsw-alias-interactive-bg-hover);\n    color: var(--dsw-alias-label-secondary);\n  }\n}\n\n\n.imn-ms-modelCatalog {\n  position: relative;\n  display: flex;\n  flex-direction: column;\n  gap: 12px;\n  padding-top: 12px;\n  border-top: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.imn-ms-foldToggle,\n.imn-ms-modelCatalogTitle {\n  font: inherit;\n  font-size: 13px;\n  line-height: 20px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-primary);\n}\n\n.imn-ms-foldToggle {\n  display: inline-flex;\n  align-items: center;\n  gap: 2px;\n  margin-left: -4px;\n  padding: 2px 2px 2px 4px;\n  border: none;\n  border-radius: var(--dsw-radius-sm);\n  background: transparent;\n  cursor: pointer;\n}\n\n.imn-ms-modelCatalogMeta,\n.imn-ms-modelEmpty {\n  margin: 0;\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.imn-ms-modelList {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n}\n\n.imn-ms-modelListHead {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  justify-content: space-between;\n  gap: 4px 8px;\n  min-height: 28px;\n}\n\n.imn-ms-modelEntry {\n  container: imn-model-row / inline-size;\n  position: relative;\n  border: 0.5px solid var(--dsw-alias-border-l4);\n  border-radius: var(--dsw-radius-lg);\n  padding: 6px 6px 6px 12px;\n}\n\n.imn-ms-modelEntry[data-invalid]:not(:has(> .imn-ms-modelRow[data-expanded])),\n.imn-ms-input[aria-invalid='true'] {\n  border-color: var(--dsw-alias-state-error-primary);\n}\n\n.imn-ms-modelEntry[draggable='true'] {\n  cursor: grab;\n}\n\n.imn-ms-modelGrip {\n  position: absolute;\n  top: 50%;\n  left: 6px;\n  display: inline-flex;\n  color: var(--dsw-alias-label-tertiary);\n  opacity: 0;\n  pointer-events: none;\n  transform: translateY(-50%);\n}\n\n.imn-ms-modelEntry[data-dragging] > .imn-ms-modelGrip,\n.imn-ms-modelDragPreview .imn-ms-modelGrip {\n  opacity: 1;\n}\n\n.imn-ms-modelRow {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr)) 28px 28px;\n  align-items: center;\n  gap: 6px;\n}\n\n.imn-ms-modelRow[data-expanded] {\n  align-items: start;\n}\n\n.imn-ms-modelRow[data-expanded] > .imn-ms-iconButton {\n  margin-top: 24px;\n}\n\n.imn-ms-modelSummary {\n  grid-column: 1 / 3;\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  min-width: 0;\n  min-height: 32px;\n  padding-left: 10px;\n}\n\n.imn-ms-modelSummaryId,\n.imn-ms-modelSummaryName {\n  flex: 0 1 auto;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.imn-ms-modelSummaryId {\n  font-size: 14px;\n  line-height: 22px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.imn-ms-modelSummaryId[data-unnamed],\n.imn-ms-modelHint {\n  color: var(--dsw-alias-label-tertiary);\n}\n\n.imn-ms-modelHint {\n  grid-column: 1 / -1;\n  margin: 0;\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.imn-ms-modelSummaryName {\n  font-size: 13px;\n  line-height: 20px;\n  color: var(--dsw-alias-label-secondary);\n}\n\n@media (hover: hover) {\n  .imn-ms-modelEntry:hover > .imn-ms-modelGrip { opacity: 1; }\n  .imn-ms-modelEntry:has(.imn-ms-modelSummary:hover) {\n    background: var(--dsw-alias-interactive-bg-hover);\n  }\n}\n\n@container imn-model-row (max-width: 440px) {\n  .imn-ms-modelRow {\n    grid-template-columns: minmax(0, 1fr) 28px 28px;\n  }\n\n  .imn-ms-modelSummary { grid-column: 1; }\n  .imn-ms-modelSummaryName { display: none; }\n  .imn-ms-modelName {\n    grid-column: 1 / -1;\n    grid-row: 2;\n    padding-top: 6px;\n  }\n}\n\n.imn-ms-modelEntry[data-dragging] {\n  opacity: 0.5;\n}\n\n.imn-ms-modelEntry[data-drop-target] {\n  z-index: 1;\n}\n\n.imn-ms-modelDragPreview {\n  background: var(--dsw-alias-bg-module-platform);\n}\n\n/* Each row owns half of the 8px gap so native drops reach the insertion line. */\n.imn-ms-modelEntry::before,\n.imn-ms-modelEntry::after {\n  content: '';\n  position: absolute;\n  z-index: 1;\n  left: 0;\n  right: 0;\n  height: 4px;\n}\n\n.imn-ms-modelEntry::before {\n  top: -4px;\n}\n\n.imn-ms-modelEntry::after {\n  bottom: -4px;\n}\n\n.imn-ms-modelEntry[data-drop-target='before']::before,\n.imn-ms-modelEntry[data-drop-target='after']::after {\n  height: 12px;\n  background:\n    linear-gradient(\n      55deg,\n      transparent calc(50% - 1px),\n      var(--dsw-alias-state-business-primary) calc(50% - 1px) calc(50% + 1px),\n      transparent calc(50% + 1px)\n    ) 0 0 / 5px 7px no-repeat,\n    linear-gradient(\n      125deg,\n      transparent calc(50% - 1px),\n      var(--dsw-alias-state-business-primary) calc(50% - 1px) calc(50% + 1px),\n      transparent calc(50% + 1px)\n    ) 0 5px / 5px 7px no-repeat,\n    linear-gradient(\n      var(--dsw-alias-state-business-primary) 0 0\n    ) 4px 5px / calc(100% - 4px) 2px no-repeat;\n}\n\n.imn-ms-modelEntry[data-drop-target='before']::before {\n  top: -10px;\n}\n\n.imn-ms-modelEntry[data-drop-target='after']::after {\n  bottom: -10px;\n}\n\n/* Square, label-free affordances: the row's own inputs carry the meaning, so\n   the actions stay glyphs and announce themselves through aria-label. */\n.imn-ms-iconButton {\n  box-sizing: border-box;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 28px;\n  height: 28px;\n  border: none;\n  border-radius: var(--dsw-radius-sm);\n  background: transparent;\n  color: var(--dsw-alias-label-tertiary);\n  cursor: pointer;\n}\n\n@media (hover: hover) {\n  .imn-ms-iconButton:hover:not(:disabled) {\n    background: var(--dsw-alias-interactive-bg-hover);\n    color: var(--dsw-alias-label-primary);\n  }\n}\n\n.imn-ms-iconButton:disabled {\n  cursor: default;\n  opacity: 0.4;\n}\n\n/* The delete glyph keeps the danger tint the rest of the section uses. */\n@media (hover: hover) {\n  .imn-ms-iconButtonDanger:hover:not(:disabled) {\n    background: var(--dsw-alias-interactive-bg-hover-danger);\n    color: var(--dsw-alias-state-error-primary);\n  }\n}\n\n.imn-ms-modelAdvanced {\n  display: grid;\n  grid-column: 1 / -1;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  row-gap: 16px;\n  padding: 10px 0 6px;\n}\n\n\n.imn-ms-modelField {\n  display: flex;\n  flex-direction: column;\n  min-width: 0;\n  gap: 4px;\n}\n\n.imn-ms-modelTypes {\n  grid-column: 1 / -1;\n  display: flex;\n  flex-wrap: wrap;\n  gap: 8px 32px;\n}\n\n.imn-ms-modelTypes fieldset {\n  min-width: 0;\n  margin: 0;\n  padding: 0;\n  border: none;\n}\n\n.imn-ms-modelTypes legend {\n  padding: 0;\n  margin-bottom: 4px;\n}\n\n.imn-ms-modelInputChoices {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 16px;\n  min-height: 32px;\n  align-items: center;\n}\n\n.imn-ms-modelFieldLabel {\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.imn-ms-modelReasoning {\n  grid-column: 1 / -1;\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  min-width: 0;\n}\n\n.imn-ms-modelReasoningLabel {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n}\n\n.imn-ms-modelReasoningHead {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n}\n\n.imn-ms-modelReasoningRow {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) auto;\n  align-items: center;\n  gap: 6px;\n}\n\n.imn-ms-modelReasoningRow .imn-ms-error {\n  grid-column: 1 / -1;\n}\n\n.imn-ms-modelEmpty {\n  padding: 12px;\n  border: 1px dashed var(--dsw-alias-border-l3);\n  border-radius: var(--dsw-radius-lg);\n  text-align: center;\n}\n\n.imn-ms-addModelButton {\n  box-sizing: border-box;\n  align-self: flex-start;\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  height: 28px;\n  padding: 0 10px;\n  border: 0.5px solid var(--dsw-alias-border-l3);\n  border-radius: var(--dsw-radius-sm);\n  background: transparent;\n  color: var(--dsw-alias-label-primary);\n  font: inherit;\n  font-size: 12px;\n  line-height: 18px;\n  cursor: pointer;\n}\n\n@media (hover: hover) {\n  .imn-ms-addModelButton:hover:not(:disabled) {\n    background: var(--dsw-alias-interactive-bg-hover);\n  }\n}\n\n.imn-ms-input {\n  box-sizing: border-box;\n  min-width: 0;\n  width: 100%;\n  height: 32px;\n  padding: 0 10px;\n  border: 0.5px solid var(--dsw-alias-border-l4);\n  border-radius: var(--dsw-radius-md);\n  font: inherit;\n  font-size: 14px;\n  line-height: 22px;\n  background: var(--dsw-alias-bg-layer-1);\n  color: var(--dsw-alias-label-primary);\n}\n\n/* Enum pickers hold a handful of short options; a field-width dropdown reads\n   as a text field the user is expected to fill. */\nselect.imn-ms-input {\n  max-width: 240px;\n  cursor: pointer;\n}\n\n.imn-ms-input:focus {\n  outline: none;\n  border-color: var(--dsw-alias-state-business-primary);\n}\n\n.imn-ms-input::placeholder {\n  color: var(--dsw-alias-label-dimmed);\n}\n\n.imn-ms-input:disabled {\n  opacity: 0.6;\n  cursor: default;\n}\n\n\n.imn-ms-selectInput {\n  appearance: none;\n  padding-right: 32px;\n  /* Data-URI SVGs cannot resolve CSS variables; #81858C is the caption gray\n     shared by both themes. */\n  background-image: url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5' stroke='%2381858C' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E\");\n  background-repeat: no-repeat;\n  background-position: right 12px center;\n  background-size: 12px 12px;\n}\n\n.imn-ms-error {\n  margin: 0;\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-state-error-primary);\n}\n\n\n.imn-ms-fetchDialog {\n  max-width: 520px;\n\n  /* The candidate list scrolls inside this dialog, an elevated surface, so the\n     scrollbar indirection is rebound here rather than on the scrolling child:\n     the elevation choice belongs with the surface and inherits down (see\n     ui-theme styles/scrollbar.imn-ms-css for the contract). */\n  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);\n  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);\n}\n\n.imn-ms-candidateToolbar {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  margin-bottom: 6px;\n}\n\n.imn-ms-candidateSearch {\n  min-width: 0;\n  flex: 1 1 240px;\n}\n\n.imn-ms-candidateList {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n  max-height: 320px;\n  margin: 0;\n  overflow-y: auto;\n  padding: 0;\n  list-style: none;\n}\n\n.imn-ms-candidate {\n  border-radius: var(--dsw-radius-md);\n}\n\n.imn-ms-candidateLabel {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  padding: 6px 8px;\n  cursor: pointer;\n}\n\n.imn-ms-candidateId {\n  flex: 1 1 auto;\n  min-width: 0;\n  font-family: var(--ds-font-family-code);\n  font-size: 13px;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.imn-ms-candidateEmpty {\n  margin: 24px 0;\n  color: var(--dsw-alias-label-secondary);\n  font-size: 13px;\n  line-height: 20px;\n  text-align: center;\n}\n" + "\n/* Follow the DSH ToolRow type scale; only use material for thumbnails and details. */\n.imn-tool,.imn-tool-viewer {\n  --imn-tool-muted:var(--dsw-alias-label-secondary);\n  --imn-tool-surface:var(--dsw-alias-markdown-code-block-bg,var(--dsw-alias-bg-layer-1));\n  --imn-tool-line:calc(24px + var(--dsh-content-font-delta,0px));\n  color:var(--imn-tool-muted);font-family:inherit;min-width:0;\n  font-size:var(--dsh-content-font-size-secondary,13px);\n}\n.imn-tool *,.imn-tool-viewer *{box-sizing:border-box}\n.imn-tool :focus-visible,.imn-tool-viewer :focus-visible{\n  outline:2px solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:1px;\n}\n.imn-tool-head {position:relative;display:flex;align-items:center;gap:4px;min-width:0}\n.imn-tool-live{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden;white-space:nowrap}\n.imn-tool-row {\n  display:flex;align-items:center;min-width:0;flex:1;padding:0 4px 0 0;margin:0;border:0;\n  border-radius:var(--dsw-radius-sm,6px);background:transparent;color:var(--dsw-alias-label-tertiary,var(--imn-tool-muted));\n  font:inherit;text-align:start;min-height:var(--imn-tool-line);line-height:var(--imn-tool-line);\n}\nbutton.imn-tool-row{cursor:pointer}\n.imn-tool-leading{display:flex;align-items:center;justify-content:center;margin-inline-end:6px;flex:none}\n.imn-tool-leading svg{width:calc(16px + var(--dsh-content-font-delta,0px));height:calc(16px + var(--dsh-content-font-delta,0px))}\n.imn-tool-dot{flex:none;width:2px;height:2px;margin-inline:8px;background:var(--dsw-alias-label-caption);border-radius:50%}\n.imn-tool-title{font-weight:400;max-width:58%;min-width:0}\n.imn-tool-title,.imn-tool-summary{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.imn-tool-summary{min-width:0}\n.imn-tool-arrow{display:flex;align-items:center;flex:none;margin-inline-start:4px}\n.imn-tool-head[data-error] .imn-tool-summary,.imn-tool-error{color:var(--dsw-alias-state-error-primary)}\n.imn-tool-head[data-warning] .imn-tool-summary,.imn-tool-warning{color:var(--dsw-alias-state-warn-primary)}\n.imn-tool-warning{margin:4px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5}\n.imn-tool-action,.imn-tool-viewerButton{\n  display:inline-flex;align-items:center;justify-content:center;gap:4px;flex:none;min-height:24px;\n  max-width:100%;padding:0 6px;border:0;border-radius:var(--dsw-radius-sm,6px);\n  color:inherit;background:transparent;font:inherit;text-decoration:none;cursor:pointer;\n}\n.imn-tool-action:disabled{opacity:.6;cursor:default}\n.imn-tool-body{margin:4px 0 6px 22px;min-width:0}\n.imn-tool-assets,.imn-tool-frames{display:flex;align-items:flex-start;gap:8px;flex-wrap:wrap;list-style:none;padding:0;margin:0}\n.imn-tool-asset{display:flex;align-items:center;gap:10px;min-width:0}\n.imn-tool-meta{font-size:12px;line-height:1.5;overflow-wrap:anywhere}\n.imn-tool-thumb{\n  display:flex;flex-direction:column;align-items:center;gap:3px;padding:0;border:0;\n  background:transparent;color:inherit;font:inherit;cursor:zoom-in;\n  border-radius:var(--dsw-radius-md,8px);\n}\n.imn-tool-thumb:disabled{cursor:default}\n.imn-tool-square{\n  position:relative;display:grid;place-items:center;width:64px;height:64px;overflow:hidden;\n  border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md,8px);background:var(--imn-tool-surface);\n}\n.imn-tool-square img{width:100%;height:100%;object-fit:cover;display:block}\n.imn-tool-motion{position:absolute;inset:0;opacity:0}\n.imn-tool-motion[data-ready]{opacity:1}\n@media(prefers-reduced-motion:reduce){.imn-tool-motion[data-ready]{opacity:0}}\n.imn-tool-number{\n  position:absolute;inset:auto auto 3px 3px;min-width:16px;line-height:16px;padding:0 3px;\n  border-radius:4px;text-align:center;font-size:10px;font-variant-numeric:tabular-nums;\n  background:rgba(0,0,0,.72);color:#fff;\n}\n.imn-tool-thumb[data-frame] .imn-tool-square{width:56px;height:56px}\n.imn-tool-frameState{font-size:10px;line-height:1.2;max-width:100%;padding:2px;overflow-wrap:anywhere}\n.imn-tool-time{font-size:11px;line-height:16px;white-space:nowrap;font-variant-numeric:tabular-nums}\n.imn-tool-frames,.imn-tool-error{\n  width:fit-content;max-width:100%;border:.5px solid var(--dsw-alias-border-l1);\n  border-radius:var(--dsw-radius-lg,10px);background:var(--imn-tool-surface);padding:8px;\n}\n.imn-tool-error{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}\n.imn-tool-viewer{\n  width:fit-content;max-width:min(960px,calc(100% - 24px));max-height:calc(100dvh - 24px);\n  margin:auto;padding:0;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-xl,14px);\n  background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);\n}\n.imn-tool-viewer::backdrop{background:rgba(0,0,0,.55)}\n.imn-tool-viewerInner{padding:8px;min-width:0}\n.imn-tool-viewerTop,.imn-tool-viewerNav{display:flex;align-items:center;gap:4px}\n.imn-tool-viewerTop h2{flex:1;min-width:0;margin:0 4px;font-size:inherit;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.imn-tool-viewerButton{width:32px;height:32px}\n.imn-tool-stage{display:grid;place-items:center;min-width:min(280px,calc(100vw - 44px));margin-top:6px;background:var(--imn-tool-surface);border-radius:var(--dsw-radius-md,8px);overflow:hidden}\n.imn-tool-stage img{display:block;width:auto;height:auto;max-width:100%;max-height:calc(100dvh - 118px);object-fit:contain}\n.imn-tool-viewer[data-gallery]{width:min(860px,calc(100% - 24px))}\n.imn-tool-viewer[data-gallery] .imn-tool-stage{height:min(580px,calc(100dvh - 118px));min-width:0;grid-template: minmax(0,1fr) / minmax(0,1fr)}\n.imn-tool-viewer[data-gallery] .imn-tool-stage img{width:100%;height:100%}\n.imn-tool-stage p{padding:12px;overflow-wrap:anywhere}\n.imn-tool-viewerNav{justify-content:center;margin-top:6px;font-variant-numeric:tabular-nums}\n@media(hover:hover){\n  button.imn-tool-row:hover,.imn-tool-action:not(:disabled):hover,.imn-tool-viewerButton:hover{background:var(--dsw-alias-interactive-bg-hover)}\n  .imn-tool-thumb:not(:disabled):hover .imn-tool-square{border-color:var(--dsw-alias-label-caption)}\n}\n";
+    @media(hover:hover){.imn :where(button:not([class]),button[class=""],button[class^="imn-"]:not([class^="imn-ms-"])):not(:disabled):hover{background:var(--dsw-alias-interactive-bg-hover)}.imn .imn-primary:hover{background:var(--dsw-alias-button-primary-hover)}}` + "\n/* Adapted from deepseek-ai/deepseek-harness, dsh-v0.2.2-rc.5 (9c2670d3), packages/client/ui-model-selection/src/client/ModelSelect.tsx. MIT; see DEEPSEEK-LICENSE. */\n.imn-ms-root {\n  position: relative;\n  min-width: 0;\n}\n\n/* Figma 313:14108 ToggleButton: 13/20 regular secondary label, 4px gap,\n   12px caption chevron; 28px chip height matches the sibling Plan /\n   Read-only selects in the same tool row. */\n.imn-ms-trigger {\n  anchor-name: var(--dsh-model-anchor);\n  display: flex;\n  align-items: center;\n  gap: 4px;\n  min-width: 0;\n  /* Preferred width: the composer measures this expanded seat against the\n     space the other controls leave, so the cap must not shrink with the row.\n     A row-relative cap would let the measured demand fall with the available\n     width, and the expanded text would then always fit. */\n  max-width: 360px;\n  height: 28px;\n  padding: 0 4px 0 8px;\n  border: none;\n  /* Rounded chip chrome, matching the sibling permission trigger. */\n  border-radius: var(--dsw-radius-sm);\n  outline: none;\n  background: transparent;\n  color: var(--dsw-alias-label-secondary);\n  font-size: 13px;\n  line-height: 20px;\n  font-weight: 400;\n  cursor: pointer;\n}\n\n@media (hover: hover) {\n  .imn-ms-trigger:hover:not(:disabled) {\n    background: var(--dsw-alias-interactive-bg-hover);\n  }\n}\n\n.imn-ms-trigger:focus-visible:not([data-selection-focus]) {\n  box-shadow: 0 0 0 2px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));\n}\n\n.imn-ms-trigger:disabled {\n  color: var(--dsw-alias-label-dimmed);\n  cursor: default;\n}\n\n.imn-ms-triggerLabel {\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n/* Effort value beside the model name (mock's 'High': same 13/20/400, caption\n   tone). Adaptive priority: the huge shrink factor makes the effort absorb\n   all deficit first — it ellipsizes away to nothing before the model name\n   loses a single pixel, and the chevron stays snug throughout. */\n.imn-ms-triggerEffort {\n  flex-shrink: 1000;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  color: var(--dsw-alias-label-caption);\n}\n\n/* The Models glyph replaces the text when the composer row cannot fit it. */\n.imn-ms-triggerIcon {\n  display: var(--dsh-composer-model-icon-display, none);\n  flex: 0 0 auto;\n}\n\n/* The composer measures expanded row demand and owns these display variables.\n   Outside a composer, the trigger retains its text. */\n.imn-ms-triggerLabel,\n.imn-ms-triggerEffort {\n  display: var(--dsh-composer-model-text-display, block);\n}\n\n.imn-ms-chevron {\n  flex: 0 0 auto;\n  color: var(--dsw-alias-label-caption);\n  transition: transform 120ms ease;\n}\n\n.imn-ms-chevronOpen {\n  transform: rotate(180deg);\n}\n\n/* The body portal escapes overflow ancestors. CSS anchors keep the card above\n   its trigger; layout viewport bounds do not shrink during pinch zoom. */\n.imn-ms-menu {\n  box-sizing: border-box;\n  position: fixed;\n  position-anchor: var(--dsh-model-anchor);\n  top: max(12px, var(--dsh-frame-overlay-top, 12px));\n  left: 12px;\n  /* Anchor insets stay linear because scroll compensation runs after layout. */\n  right: anchor(right);\n  bottom: calc(anchor(top) + 8px);\n  align-self: safe end;\n  justify-self: safe end;\n  margin: 0;\n  z-index: 1100;\n  display: flex;\n  flex-direction: column;\n  /* Rows size the card up to its visible bounds; longer names ellipsize. */\n  width: fit-content;\n  height: fit-content;\n  min-width: min(240px, calc(100vw - 24px));\n  max-width: min(420px, calc(100vw - 24px));\n  max-height: min(360px, calc(100dvh - 96px));\n  overflow: hidden;\n  padding: 4px;\n  /* Surface tokens match the Menu primitive card (ui-primitives\n   * Menu.module.css) so every dropdown reads as the same material. */\n  border: 0;\n  --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);\n  box-shadow: var(--dsw-elevation-prominent);\n  color: var(--dsw-alias-label-primary);\n  /* Elevated surface: the scrollbar thumb takes the l2 elevation tokens.\n     Declared here rather than on the scrolling `.imn-ms-groups` child so the\n     elevation choice sits with the surface; the custom properties inherit\n     down to whichever descendant actually scrolls (see ui-theme\n     styles/scrollbar.css for the rebinding contract). */\n  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);\n  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);\n}\n\n.imn-ms-status,\n.imn-ms-empty {\n  padding: 8px;\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.imn-ms-error,\n.imn-ms-warning {\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: 6px;\n  margin-bottom: 3px;\n  padding: 6px 7px;\n  border-radius: var(--dsw-radius-md);\n  background: var(--dsw-alias-interactive-bg-hover-danger);\n  color: var(--dsw-alias-state-error-primary);\n  font-size: 11px;\n  line-height: 16px;\n}\n\n.imn-ms-warning {\n  background: var(--dsw-alias-bg-module-platform);\n  color: var(--dsw-alias-state-warn-label);\n}\n\n.imn-ms-retry {\n  flex: 0 0 auto;\n  padding: 0;\n  border: none;\n  background: transparent;\n  color: inherit;\n  font: inherit;\n  font-weight: 600;\n  cursor: pointer;\n}\n\n.imn-ms-searchRow {\n  position: relative;\n  flex-shrink: 0;\n  margin: 2px 0 3px;\n}\n\n.imn-ms-searchRow .imn-ms-search {\n  display: flex;\n  height: auto;\n  padding: 5px 7px;\n  border: 0 solid transparent;\n  border-radius: var(--dsw-radius-md);\n  background: transparent;\n}\n\n.imn-ms-searchRow .imn-ms-searchWithQuery {\n  padding-right: 34px;\n}\n\n.imn-ms-searchClear {\n  position: absolute;\n  top: 50%;\n  right: 4px;\n  transform: translateY(-50%);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 24px;\n  height: 24px;\n  padding: 0;\n  border: none;\n  border-radius: 50%;\n  corner-shape: round;\n  background: transparent;\n  color: var(--dsw-alias-label-secondary);\n  cursor: pointer;\n}\n\n.imn-ms-searchClear:focus-visible {\n  outline: none;\n  background: var(--dsw-alias-interactive-bg-hover);\n}\n\n@media (hover: hover) {\n  .imn-ms-searchClear:hover {\n    outline: none;\n    background: var(--dsw-alias-interactive-bg-hover);\n  }\n}\n\n.imn-ms-searchRow .imn-ms-search:focus-within {\n  border-color: transparent;\n}\n\n.imn-ms-searchRow .imn-ms-search input {\n  padding: 0;\n  font-size: 12px;\n  line-height: normal;\n}\n\n@media (pointer: coarse) {\n  .imn-ms-searchRow .imn-ms-search input {\n    font-size: 16px;\n  }\n}\n\n.imn-ms-searchRow .imn-ms-search input::placeholder {\n  color: var(--dsw-alias-label-caption);\n}\n\n.imn-ms-groups:not([hidden]) {\n  min-height: 0;\n  overflow-x: hidden;\n  overflow-y: auto;\n}\n\n.imn-ms-option {\n  box-sizing: border-box;\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  width: auto;\n  min-width: 100%;\n  min-height: 34px;\n  padding: 5px 7px;\n  border: none;\n  border-radius: var(--dsw-radius-md);\n  outline: none;\n  background: transparent;\n  color: inherit;\n  text-align: left;\n  cursor: pointer;\n}\n\n.imn-ms-option:focus-visible,\n.imn-ms-optionActive:not(:disabled) {\n  background: var(--dsw-alias-interactive-bg-hover);\n}\n\n.imn-ms-modelOption {\n  max-width: 100%;\n}\n\n@media (hover: hover) {\n  .imn-ms-option:not(.imn-ms-modelOption):hover:not(:disabled) {\n    background: var(--dsw-alias-interactive-bg-hover);\n  }\n}\n\n/* Selection marker is the trailing check, not a fill — matches the Menu\n * primitive's selected treatment. */\n.imn-ms-selected {\n  background: transparent;\n}\n\n.imn-ms-option:disabled {\n  color: var(--dsw-alias-label-dimmed);\n  cursor: default;\n}\n\n.imn-ms-optionCopy {\n  display: flex;\n  flex: 1;\n  flex-direction: column;\n  min-width: 0;\n}\n\n.imn-ms-modelName {\n  overflow: hidden;\n  color: inherit;\n  font-size: 13px;\n  line-height: 18px;\n  font-weight: 400;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.imn-ms-badgedName {\n  display: inline-flex;\n  align-items: center;\n  max-width: 100%;\n  gap: 4px;\n  vertical-align: baseline;\n  white-space: nowrap;\n}\n\n.imn-ms-badgedNameText {\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n\n.imn-ms-badge {\n  flex: none;\n}\n\n.imn-ms-check {\n  display: grid;\n  place-items: center;\n  flex: 0 0 14px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.imn-ms-check svg {\n  width: 14px;\n  height: 14px;\n}\n\n/* Two-level root cells use the same compact rhythm as the model rows. */\n.imn-ms-cell {\n  box-sizing: border-box;\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  width: auto;\n  min-width: 100%;\n  height: 34px;\n  padding: 0 8px;\n  border: none;\n  border-radius: var(--dsw-radius-md);\n  background: transparent;\n  color: var(--dsw-alias-label-primary);\n  font-size: 13px;\n  line-height: 20px;\n  cursor: pointer;\n  text-align: left;\n  outline: none;\n}\n\n.imn-ms-cell:focus-visible {\n  background: var(--dsw-alias-interactive-bg-hover);\n}\n\n@media (hover: hover) {\n  .imn-ms-cell:hover {\n    background: var(--dsw-alias-interactive-bg-hover);\n  }\n}\n\n.imn-ms-cellLabel {\n  flex: 0 0 auto;\n  white-space: nowrap;\n}\n\n.imn-ms-cellValue {\n  flex: 1 1 auto;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  text-align: right;\n  color: var(--dsw-alias-label-tertiary);\n}\n\n.imn-ms-cellChevron {\n  flex: 0 0 auto;\n  width: 12px;\n  height: 12px;\n  color: var(--dsw-alias-menu-icon);\n}\n\n/* Imagen host trigger: preserve its image identity and compact label layout. */\n.imn-ms-root{display:flex;justify-content:flex-end;flex:1 0 104px;width:104px;min-width:min(104px,100%);max-width:190px;container-type:inline-size}\n.imn-ms-root[data-state=off]{min-width:32px;width:32px;flex-basis:32px;max-width:100px}\n.imn-ms-root .imn-ms-trigger{max-width:100%;padding-right:6px;flex:1 1 auto}\n.imn-ms-root .imn-ms-triggerIcon{display:block;flex:0 0 16px}\n.imn-ms-root .imn-ms-triggerLabel{display:block;flex:1 1 auto}\n.imn-ms-root .imn-ms-triggerEffort{flex:none;max-width:45%}\n.imn-ms-menu :is(.imn-ms-option,.imn-ms-cell){max-width:100%}\n.imn-ms-menu .imn-ms-cellValue{min-width:0}\n.imn-ms-menu .imn-ms-back{flex:none;color:var(--dsw-alias-label-secondary);border-bottom:.5px solid var(--dsw-alias-border-l2)}\n.imn-ms-menu :is(.imn-ms-option,.imn-ms-cell):focus-visible{outline:2px solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:-2px}\n@media(prefers-reduced-motion:reduce){.imn-ms-chevron{transition:none}}\n@container (max-width:110px){.imn-ms-root .imn-ms-chevron{display:none}}\n@container (max-width:60px){.imn-ms-root[data-state=off] .imn-ms-triggerLabel{display:none}}\n/* The menu is portaled into body, so anchor to its own trigger variables. */\n.imn-ms-menu{position:fixed;inset:max(12px,var(--dsh-frame-overlay-top,12px)) anchor(right) calc(anchor(top) + 8px) 12px}\n" + "\n/* Adapted from DSH ui-settings-models through 0.3.0-rc.4, ModelsSection.module.css. MIT. */\n.imn-settings .imn-provider-head { flex-wrap: wrap; }\n.imn-settings .imn-providers { gap: 12px; }\n.imn-settings .imn-card { gap: 16px; }\n.imn-card[data-open] {\n  --editor-inset: 16px;\n  --editor-end: 14px;\n  overflow: clip;\n  border-color: transparent;\n  background: var(--dsw-alias-bg-module-platform);\n  padding: 14px 16px;\n}\n.imn-card[data-open] .imn-editor { background: none; padding: 0; }\n.imn-editor :is(input, select, button) { scroll-margin-bottom: 84px; }\n.imn-editor[data-footer-note] :is(input, select, button) { scroll-margin-bottom: 224px; }\n.imn-ms-editorFooter { display: flex; flex-direction: column; gap: 12px; }\n.imn-ms-editorNotes { display: flex; flex-direction: column; gap: 4px; min-width: 0; }\n.imn-ms-editorNotes:empty { display: none; }\n.imn .imn-ms-editorNotes [role='status'] { color: var(--dsw-alias-state-warn-label); }\n.imn-ms-editorActions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }\n.imn-ms-editorFooterSticky {\n  position: sticky;\n  bottom: 0;\n  z-index: 2;\n  flex-flow: row wrap;\n  align-items: center;\n  gap: 8px 12px;\n  margin: 0 calc(-1 * var(--editor-inset)) calc(-1 * var(--editor-end));\n  padding: 12px var(--editor-inset);\n  border-top: 0.5px solid var(--dsw-alias-border-l2);\n  background: var(--dsw-alias-bg-module-platform);\n}\n.imn-ms-editorFooterSticky::after {\n  content: '';\n  position: absolute;\n  top: 100%;\n  left: 0;\n  right: 0;\n  height: 100vh;\n  background: inherit;\n}\n.imn-ms-editorFooterSticky > .imn-ms-editorNotes { flex: 1 1 200px; }\n.imn-ms-editorFooterSticky > .imn-ms-editorActions { margin-left: auto; }\n.imn-ms-primaryButton, .imn-ms-secondaryButton {\n  box-sizing: border-box;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 4px;\n  height: 36px;\n  padding: 0 14px;\n  border: none;\n  border-radius: var(--dsw-radius-md);\n  font: inherit;\n  font-size: 14px;\n  line-height: 22px;\n  cursor: pointer;\n}\n.imn-ms-primaryButton {\n  background: var(--dsw-alias-button-primary-fill);\n  color: var(--dsw-alias-label-primary-foreground);\n}\n.imn-ms-secondaryButton {\n  border: 0.5px solid var(--dsw-alias-border-l3);\n  background: transparent;\n  color: var(--dsw-alias-label-primary);\n}\n@media (hover: hover) {\n  .imn-ms-primaryButton:hover:not(:disabled) { background: var(--dsw-alias-button-primary-hover); }\n  .imn-ms-secondaryButton:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover-solid); }\n  .imn-ms-keyToggle:hover:not(:disabled) { color: var(--dsw-alias-label-primary); }\n}\n.imn :is(.imn-ms-primaryButton,.imn-ms-secondaryButton,.imn-ms-iconButton):focus-visible {\n  outline: none;\n  box-shadow: 0 0 0 2px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));\n}\n.imn-settings [role='alert'], .imn-ms-notice { overflow-wrap: anywhere; }\n.imn-ms-notice { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-state-warn-label); }\n.imn-settings .imn-input[aria-invalid='true'] { border-color: var(--dsw-alias-state-error-primary); }\n.imn .imn-ms-savedNotice { color: var(--dsw-alias-state-success-primary); }\n.imn-ms-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }\n.imn-ms-fieldLabel {\n  display: inline-flex;\n  align-items: center;\n  gap: 10px;\n  font-size: 12px;\n  line-height: 18px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-secondary);\n}\n.imn-ms-keyInput { position: relative; }\n.imn-ms-keyDisplay { display: flex; align-items: center; gap: 4px; min-height: 32px; }\n.imn-ms-keyDisplay .imn-ms-iconButton { flex: none; }\n.imn-ms-keyDisplayValue {\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  font-size: 14px;\n  line-height: 22px;\n  color: var(--dsw-alias-label-primary);\n}\n.imn-ms-keyInput .imn-ms-keyInputFilled { padding-right: 40px; }\n.imn-ms-keyToggle {\n  position: absolute;\n  inset: 1px 1px 1px auto;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 32px;\n  padding: 0;\n  border: none;\n  border-radius: var(--dsw-radius-md);\n  background: none;\n  color: var(--dsw-alias-label-secondary);\n  cursor: pointer;\n}\n.imn .imn-ms-keyToggle:focus-visible {\n  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));\n  outline-offset: -2px;\n}\n\n.imn-ms-helpButton {\n  width: 16px;\n  height: 16px;\n  padding: 0;\n  border: 0.5px solid var(--dsw-alias-border-l3);\n  border-radius: 50%;\n  corner-shape: round;\n  background: transparent;\n  color: var(--dsw-alias-label-tertiary);\n  font: inherit;\n  font-size: 11px;\n  line-height: 15px;\n  text-align: center;\n  cursor: help;\n}\n\n.imn-ms-helpButton:focus-visible {\n  color: var(--dsw-alias-label-primary);\n  border-color: var(--dsw-alias-label-tertiary);\n}\n\n@media (hover: hover) {\n  .imn-ms-helpButton:hover {\n    color: var(--dsw-alias-label-primary);\n    border-color: var(--dsw-alias-label-tertiary);\n  }\n}\n\n\n.imn-ms-linkButton {\n  box-sizing: border-box;\n  display: inline-flex;\n  align-items: center;\n  height: 28px;\n  padding: 0 10px;\n  border: none;\n  border-radius: var(--dsw-radius-sm);\n  background: transparent;\n  color: var(--dsw-alias-label-tertiary);\n  font: inherit;\n  font-size: 12px;\n  line-height: 18px;\n  cursor: pointer;\n}\n\n@media (hover: hover) {\n  .imn-ms-linkButton:hover:not(:disabled) {\n    background: var(--dsw-alias-interactive-bg-hover);\n    color: var(--dsw-alias-label-secondary);\n  }\n}\n\n\n.imn-ms-modelCatalog {\n  position: relative;\n  display: flex;\n  flex-direction: column;\n  gap: 12px;\n  padding-top: 12px;\n  border-top: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.imn-ms-foldToggle,\n.imn-ms-modelCatalogTitle {\n  font: inherit;\n  font-size: 13px;\n  line-height: 20px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-primary);\n}\n\n.imn-ms-foldToggle {\n  display: inline-flex;\n  align-items: center;\n  gap: 2px;\n  margin-left: -4px;\n  padding: 2px 2px 2px 4px;\n  border: none;\n  border-radius: var(--dsw-radius-sm);\n  background: transparent;\n  cursor: pointer;\n}\n\n.imn-ms-modelCatalogMeta,\n.imn-ms-modelEmpty {\n  margin: 0;\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.imn-ms-modelList {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n}\n\n.imn-ms-modelListHead {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  justify-content: space-between;\n  gap: 4px 8px;\n  min-height: 28px;\n}\n\n.imn-ms-modelEntry {\n  container: imn-model-row / inline-size;\n  position: relative;\n  border: 0.5px solid var(--dsw-alias-border-l4);\n  border-radius: var(--dsw-radius-lg);\n  padding: 6px 6px 6px 12px;\n}\n\n.imn-ms-modelEntry[data-invalid]:not(:has(> .imn-ms-modelRow[data-expanded])),\n.imn-ms-input[aria-invalid='true'] {\n  border-color: var(--dsw-alias-state-error-primary);\n}\n\n.imn-ms-modelEntry[draggable='true'] {\n  cursor: grab;\n}\n\n.imn-ms-modelGrip {\n  position: absolute;\n  top: 50%;\n  left: 6px;\n  display: inline-flex;\n  color: var(--dsw-alias-label-tertiary);\n  opacity: 0;\n  pointer-events: none;\n  transform: translateY(-50%);\n}\n\n.imn-ms-modelEntry[data-dragging] > .imn-ms-modelGrip,\n.imn-ms-modelDragPreview .imn-ms-modelGrip {\n  opacity: 1;\n}\n\n.imn-ms-modelRow {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr)) 28px 28px;\n  align-items: center;\n  gap: 6px;\n}\n\n.imn-ms-modelRow[data-expanded] {\n  align-items: start;\n}\n\n.imn-ms-modelRow[data-expanded] > .imn-ms-iconButton {\n  margin-top: 24px;\n}\n\n.imn-ms-modelSummary {\n  grid-column: 1 / 3;\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  min-width: 0;\n  min-height: 32px;\n  padding-left: 10px;\n}\n\n.imn-ms-modelSummaryId,\n.imn-ms-modelSummaryName {\n  flex: 0 1 auto;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.imn-ms-modelSummaryId {\n  font-size: 14px;\n  line-height: 22px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.imn-ms-modelSummaryId[data-unnamed],\n.imn-ms-modelHint {\n  color: var(--dsw-alias-label-tertiary);\n}\n\n.imn-ms-modelHint {\n  grid-column: 1 / -1;\n  margin: 0;\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.imn-ms-modelSummaryName {\n  font-size: 13px;\n  line-height: 20px;\n  color: var(--dsw-alias-label-secondary);\n}\n\n@media (hover: hover) {\n  .imn-ms-modelEntry:hover > .imn-ms-modelGrip { opacity: 1; }\n  .imn-ms-modelEntry:has(.imn-ms-modelSummary:hover) {\n    background: var(--dsw-alias-interactive-bg-hover);\n  }\n}\n\n@container imn-model-row (max-width: 440px) {\n  .imn-ms-modelRow {\n    grid-template-columns: minmax(0, 1fr) 28px 28px;\n  }\n\n  .imn-ms-modelSummary { grid-column: 1; }\n  .imn-ms-modelSummaryName { display: none; }\n  .imn-ms-modelName {\n    grid-column: 1 / -1;\n    grid-row: 2;\n    padding-top: 6px;\n  }\n}\n\n.imn-ms-modelEntry[data-dragging] {\n  opacity: 0.5;\n}\n\n.imn-ms-modelEntry[data-drop-target] {\n  z-index: 1;\n}\n\n.imn-ms-modelDragPreview {\n  background: var(--dsw-alias-bg-module-platform);\n}\n\n/* Each row owns half of the 8px gap so native drops reach the insertion line. */\n.imn-ms-modelEntry::before,\n.imn-ms-modelEntry::after {\n  content: '';\n  position: absolute;\n  z-index: 1;\n  left: 0;\n  right: 0;\n  height: 4px;\n}\n\n.imn-ms-modelEntry::before {\n  top: -4px;\n}\n\n.imn-ms-modelEntry::after {\n  bottom: -4px;\n}\n\n.imn-ms-modelEntry[data-drop-target='before']::before,\n.imn-ms-modelEntry[data-drop-target='after']::after {\n  height: 12px;\n  background:\n    linear-gradient(\n      55deg,\n      transparent calc(50% - 1px),\n      var(--dsw-alias-state-business-primary) calc(50% - 1px) calc(50% + 1px),\n      transparent calc(50% + 1px)\n    ) 0 0 / 5px 7px no-repeat,\n    linear-gradient(\n      125deg,\n      transparent calc(50% - 1px),\n      var(--dsw-alias-state-business-primary) calc(50% - 1px) calc(50% + 1px),\n      transparent calc(50% + 1px)\n    ) 0 5px / 5px 7px no-repeat,\n    linear-gradient(\n      var(--dsw-alias-state-business-primary) 0 0\n    ) 4px 5px / calc(100% - 4px) 2px no-repeat;\n}\n\n.imn-ms-modelEntry[data-drop-target='before']::before {\n  top: -10px;\n}\n\n.imn-ms-modelEntry[data-drop-target='after']::after {\n  bottom: -10px;\n}\n\n/* Square, label-free affordances: the row's own inputs carry the meaning, so\n   the actions stay glyphs and announce themselves through aria-label. */\n.imn-ms-iconButton {\n  box-sizing: border-box;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 28px;\n  height: 28px;\n  border: none;\n  border-radius: var(--dsw-radius-sm);\n  background: transparent;\n  color: var(--dsw-alias-label-tertiary);\n  cursor: pointer;\n}\n\n@media (hover: hover) {\n  .imn-ms-iconButton:hover:not(:disabled) {\n    background: var(--dsw-alias-interactive-bg-hover);\n    color: var(--dsw-alias-label-primary);\n  }\n}\n\n.imn-ms-iconButton:disabled {\n  cursor: default;\n  opacity: 0.4;\n}\n\n/* The delete glyph keeps the danger tint the rest of the section uses. */\n@media (hover: hover) {\n  .imn-ms-iconButtonDanger:hover:not(:disabled) {\n    background: var(--dsw-alias-interactive-bg-hover-danger);\n    color: var(--dsw-alias-state-error-primary);\n  }\n}\n\n.imn-ms-modelAdvanced {\n  display: grid;\n  grid-column: 1 / -1;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  row-gap: 16px;\n  padding: 10px 0 6px;\n}\n\n\n.imn-ms-modelField {\n  display: flex;\n  flex-direction: column;\n  min-width: 0;\n  gap: 4px;\n}\n\n.imn-ms-modelTypes {\n  grid-column: 1 / -1;\n  display: flex;\n  flex-wrap: wrap;\n  gap: 8px 32px;\n}\n\n.imn-ms-modelTypes fieldset {\n  min-width: 0;\n  margin: 0;\n  padding: 0;\n  border: none;\n}\n\n.imn-ms-modelTypes legend {\n  padding: 0;\n  margin-bottom: 4px;\n}\n\n.imn-ms-modelInputChoices {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 16px;\n  min-height: 32px;\n  align-items: center;\n}\n\n.imn-ms-modelFieldLabel {\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.imn-ms-modelReasoning {\n  grid-column: 1 / -1;\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  min-width: 0;\n}\n\n.imn-ms-modelReasoningLabel {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n}\n\n.imn-ms-modelReasoningHead {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n}\n\n.imn-ms-modelReasoningRow {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) auto;\n  align-items: center;\n  gap: 6px;\n}\n\n.imn-ms-modelReasoningRow .imn-ms-error {\n  grid-column: 1 / -1;\n}\n\n.imn-ms-modelEmpty {\n  padding: 12px;\n  border: 1px dashed var(--dsw-alias-border-l3);\n  border-radius: var(--dsw-radius-lg);\n  text-align: center;\n}\n\n.imn-ms-addModelButton {\n  box-sizing: border-box;\n  align-self: flex-start;\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  height: 28px;\n  padding: 0 10px;\n  border: 0.5px solid var(--dsw-alias-border-l3);\n  border-radius: var(--dsw-radius-sm);\n  background: transparent;\n  color: var(--dsw-alias-label-primary);\n  font: inherit;\n  font-size: 12px;\n  line-height: 18px;\n  cursor: pointer;\n}\n\n@media (hover: hover) {\n  .imn-ms-addModelButton:hover:not(:disabled) {\n    background: var(--dsw-alias-interactive-bg-hover);\n  }\n}\n\n.imn-ms-input {\n  box-sizing: border-box;\n  min-width: 0;\n  width: 100%;\n  height: 32px;\n  padding: 0 10px;\n  border: 0.5px solid var(--dsw-alias-border-l4);\n  border-radius: var(--dsw-radius-md);\n  font: inherit;\n  font-size: 14px;\n  line-height: 22px;\n  background: var(--dsw-alias-bg-layer-1);\n  color: var(--dsw-alias-label-primary);\n}\n\n/* Enum pickers hold a handful of short options; a field-width dropdown reads\n   as a text field the user is expected to fill. */\nselect.imn-ms-input {\n  max-width: 240px;\n  cursor: pointer;\n}\n\n.imn-ms-input:focus {\n  outline: none;\n  border-color: var(--dsw-alias-state-business-primary);\n}\n\n.imn-ms-input::placeholder {\n  color: var(--dsw-alias-label-dimmed);\n}\n\n.imn-ms-input:disabled {\n  opacity: 0.6;\n  cursor: default;\n}\n\n\n.imn-ms-selectInput {\n  appearance: none;\n  padding-right: 32px;\n  /* Data-URI SVGs cannot resolve CSS variables; #81858C is the caption gray\n     shared by both themes. */\n  background-image: url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5' stroke='%2381858C' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E\");\n  background-repeat: no-repeat;\n  background-position: right 12px center;\n  background-size: 12px 12px;\n}\n\n.imn-ms-error {\n  margin: 0;\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-state-error-primary);\n}\n\n\n.imn-ms-fetchDialog {\n  max-width: 520px;\n\n  /* The candidate list scrolls inside this dialog, an elevated surface, so the\n     scrollbar indirection is rebound here rather than on the scrolling child:\n     the elevation choice belongs with the surface and inherits down (see\n     ui-theme styles/scrollbar.imn-ms-css for the contract). */\n  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);\n  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);\n}\n\n.imn-ms-candidateToolbar {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  margin-bottom: 6px;\n}\n\n.imn-ms-candidateSearch {\n  min-width: 0;\n  flex: 1 1 240px;\n}\n\n.imn-ms-candidateList {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n  max-height: 320px;\n  margin: 0;\n  overflow-y: auto;\n  padding: 0;\n  list-style: none;\n}\n\n.imn-ms-candidate {\n  border-radius: var(--dsw-radius-md);\n}\n\n.imn-ms-candidateLabel {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  padding: 6px 8px;\n  cursor: pointer;\n}\n\n.imn-ms-candidateId {\n  flex: 1 1 auto;\n  min-width: 0;\n  font-family: var(--ds-font-family-code);\n  font-size: 13px;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.imn-ms-candidateEmpty {\n  margin: 24px 0;\n  color: var(--dsw-alias-label-secondary);\n  font-size: 13px;\n  line-height: 20px;\n  text-align: center;\n}\n\n/* Media fields use the same labels, inputs and spacing as model rows. */\n.imn-ms-mediaEditor { grid-column: 1 / -1; padding: 6px 0; }\n.imn-ms-mediaStack {\n  display: flex;\n  flex-direction: column;\n  min-width: 0;\n  gap: 12px;\n  overflow-wrap: anywhere;\n}\n.imn-ms-mediaGrid {\n  display: grid;\n  grid-template-columns: repeat(auto-fit, minmax(min(100%, 176px), 1fr));\n  align-items: end;\n  gap: 8px 12px;\n  min-width: 0;\n}\n.imn-ms-mediaPresetRow {\n  display: flex;\n  align-items: end;\n  flex-wrap: wrap;\n  gap: 8px 12px;\n}\n.imn-ms-mediaPresetRow .imn-ms-modelField { flex: 1 1 180px; }\n.imn-ms-mediaPresetRow .imn-ms-addModelButton { align-self: end; height: 32px; }\n.imn-ms-mediaStack .imn-ms-modelInputChoices { gap: 8px 16px; }\n.imn-ms-optionHint { display: inline-flex; align-items: center; max-width: 100%; }\n.imn-ms-optionHint[data-disabled] > * { pointer-events: none; }\n.imn-ms-mediaDetails { border-top: 0.5px solid var(--dsw-alias-border-l2); }\n.imn-ms-mediaDetails summary {\n  width: fit-content;\n  padding: 8px 0;\n  font-size: 13px;\n  line-height: 20px;\n  font-weight: 500;\n  cursor: pointer;\n}\n.imn-ms-mediaDetails summary:focus-visible { border-radius: var(--dsw-radius-sm); }\n.imn-ms-mediaStack .imn-ms-error { overflow-wrap: anywhere; }\n.imn-ms-mediaEditor .imn-ms-helpButton { flex: none; }\n.imn-ms-mediaEditor .imn-ms-modelReasoningHead > :last-child { flex: none; }\n.imn-ms-mediaGrid select.imn-ms-input,\n.imn-ms-mediaPresetRow select.imn-ms-input,\n.imn-ms-fetchDialog select.imn-ms-input { max-width: 100%; }\n.imn-ms-fetchDialog .imn-ms-presetJson {\n  height: auto;\n  min-height: 96px;\n  padding: 6px 10px;\n  font-family: var(--ds-font-family-code);\n  font-size: 13px;\n  line-height: 18px;\n  resize: vertical;\n}\n.imn-ms-fetchDialog .imn-ms-modelField + .imn-ms-candidateToolbar { margin-top: 12px; }\n.imn-ms-fetchDialog .imn-ms-candidateList { max-height: min(320px, 42dvh); }\n.imn-ms-fetchDialog .imn-ms-mediaStack .imn-ms-candidateList { max-height: min(240px, 28dvh); }\n.imn-ms-fetchDialog :is(button,input,select,textarea):focus-visible {\n  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));\n  outline-offset: -2px;\n}\n.imn-editor summary { scroll-margin-block-end: 84px; }\n@container imn-model-row (max-width: 320px) {\n  .imn-ms-mediaGrid { grid-template-columns: minmax(0, 1fr); }\n  .imn-ms-mediaStack .imn-ms-modelTypes { gap: 8px 12px; }\n}\n@media (pointer: coarse) {\n  .imn-editor :is(.imn-ms-input,.imn-input), .imn-ms-fetchDialog .imn-ms-input { font-size: 16px; min-height: 36px; }\n  .imn-ms-mediaDetails summary, .imn-ms-modelListHead button { min-height: 36px; }\n}\n" + "\n/* Follow the DSH ToolRow type scale; only use material for thumbnails and details. */\n.imn-tool,.imn-tool-viewer {\n  --imn-tool-muted:var(--dsw-alias-label-secondary);\n  --imn-tool-surface:var(--dsw-alias-markdown-code-block-bg,var(--dsw-alias-bg-layer-1));\n  --imn-tool-line:calc(24px + var(--dsh-content-font-delta,0px));\n  color:var(--imn-tool-muted);font-family:inherit;min-width:0;\n  font-size:var(--dsh-content-font-size-secondary,13px);\n}\n.imn-tool *,.imn-tool-viewer *{box-sizing:border-box}\n.imn-tool :focus-visible,.imn-tool-viewer :focus-visible{\n  outline:2px solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:1px;\n}\n.imn-tool-head {position:relative;display:flex;align-items:center;gap:4px;min-width:0}\n.imn-tool-live{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden;white-space:nowrap}\n.imn-tool-row {\n  display:flex;align-items:center;min-width:0;flex:1;padding:0 4px 0 0;margin:0;border:0;\n  border-radius:var(--dsw-radius-sm,6px);background:transparent;color:var(--dsw-alias-label-tertiary,var(--imn-tool-muted));\n  font:inherit;text-align:start;min-height:var(--imn-tool-line);line-height:var(--imn-tool-line);\n}\nbutton.imn-tool-row{cursor:pointer}\n.imn-tool-leading{display:flex;align-items:center;justify-content:center;margin-inline-end:6px;flex:none}\n.imn-tool-leading svg{width:calc(16px + var(--dsh-content-font-delta,0px));height:calc(16px + var(--dsh-content-font-delta,0px))}\n.imn-tool-dot{flex:none;width:2px;height:2px;margin-inline:8px;background:var(--dsw-alias-label-caption);border-radius:50%}\n.imn-tool-title{font-weight:400;max-width:58%;min-width:0}\n.imn-tool-title,.imn-tool-summary{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.imn-tool-summary{min-width:0}\n.imn-tool-arrow{display:flex;align-items:center;flex:none;margin-inline-start:4px}\n.imn-tool-head[data-error] .imn-tool-summary,.imn-tool-error{color:var(--dsw-alias-state-error-primary)}\n.imn-tool-head[data-warning] .imn-tool-summary,.imn-tool-warning{color:var(--dsw-alias-state-warn-primary)}\n.imn-tool-warning{margin:4px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5}\n.imn-tool-action,.imn-tool-viewerButton{\n  display:inline-flex;align-items:center;justify-content:center;gap:4px;flex:none;min-height:24px;\n  max-width:100%;padding:0 6px;border:0;border-radius:var(--dsw-radius-sm,6px);\n  color:inherit;background:transparent;font:inherit;text-decoration:none;cursor:pointer;\n}\n.imn-tool-action:disabled{opacity:.6;cursor:default}\n.imn-tool-body{margin:4px 0 6px 22px;min-width:0}\n.imn-tool-assets,.imn-tool-frames{display:flex;align-items:flex-start;gap:8px;flex-wrap:wrap;list-style:none;padding:0;margin:0}\n.imn-tool-asset{display:flex;align-items:center;gap:10px;min-width:0}\n.imn-tool-meta{font-size:12px;line-height:1.5;overflow-wrap:anywhere}\n.imn-tool-thumb{\n  display:flex;flex-direction:column;align-items:center;gap:3px;padding:0;border:0;\n  background:transparent;color:inherit;font:inherit;cursor:zoom-in;\n  border-radius:var(--dsw-radius-md,8px);\n}\n.imn-tool-thumb:disabled{cursor:default}\n.imn-tool-square{\n  position:relative;display:grid;place-items:center;width:64px;height:64px;overflow:hidden;\n  border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md,8px);background:var(--imn-tool-surface);\n}\n.imn-tool-square img{width:100%;height:100%;object-fit:cover;display:block}\n.imn-tool-motion{position:absolute;inset:0;opacity:0}\n.imn-tool-motion[data-ready]{opacity:1}\n@media(prefers-reduced-motion:reduce){.imn-tool-motion[data-ready]{opacity:0}}\n.imn-tool-number{\n  position:absolute;inset:auto auto 3px 3px;min-width:16px;line-height:16px;padding:0 3px;\n  border-radius:4px;text-align:center;font-size:10px;font-variant-numeric:tabular-nums;\n  background:rgba(0,0,0,.72);color:#fff;\n}\n.imn-tool-thumb[data-frame] .imn-tool-square{width:56px;height:56px}\n.imn-tool-frameState{font-size:10px;line-height:1.2;max-width:100%;padding:2px;overflow-wrap:anywhere}\n.imn-tool-time{font-size:11px;line-height:16px;white-space:nowrap;font-variant-numeric:tabular-nums}\n.imn-tool-frames,.imn-tool-error{\n  width:fit-content;max-width:100%;border:.5px solid var(--dsw-alias-border-l1);\n  border-radius:var(--dsw-radius-lg,10px);background:var(--imn-tool-surface);padding:8px;\n}\n.imn-tool-error{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}\n.imn-tool-viewer{\n  width:fit-content;max-width:min(960px,calc(100% - 24px));max-height:calc(100dvh - 24px);\n  margin:auto;padding:0;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-xl,14px);\n  background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);\n}\n.imn-tool-viewer::backdrop{background:rgba(0,0,0,.55)}\n.imn-tool-viewerInner{padding:8px;min-width:0}\n.imn-tool-viewerTop,.imn-tool-viewerNav{display:flex;align-items:center;gap:4px}\n.imn-tool-viewerTop h2{flex:1;min-width:0;margin:0 4px;font-size:inherit;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.imn-tool-viewerButton{width:32px;height:32px}\n.imn-tool-stage{display:grid;place-items:center;min-width:min(280px,calc(100vw - 44px));margin-top:6px;background:var(--imn-tool-surface);border-radius:var(--dsw-radius-md,8px);overflow:hidden}\n.imn-tool-stage img{display:block;width:auto;height:auto;max-width:100%;max-height:calc(100dvh - 118px);object-fit:contain}\n.imn-tool-viewer[data-video]{width:min(860px,calc(100% - 24px))}\n.imn-tool-stage video{display:block;width:100%;min-width:0;max-height:calc(100dvh - 118px);object-fit:contain;background:#000}\n.imn-tool-layers{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;max-height:25dvh;overflow:auto;padding:2px}\n.imn-tool-layers .imn-tool-action{min-height:32px}\n.imn-tool-viewer[data-gallery]{width:min(860px,calc(100% - 24px))}\n.imn-tool-viewer[data-gallery] .imn-tool-stage{height:min(580px,calc(100dvh - 118px));min-width:0;grid-template: minmax(0,1fr) / minmax(0,1fr)}\n.imn-tool-viewer[data-gallery] .imn-tool-stage img{width:100%;height:100%}\n.imn-tool-stage p{padding:12px;overflow-wrap:anywhere}\n.imn-tool-viewerNav{justify-content:center;margin-top:6px;font-variant-numeric:tabular-nums}\n@media(hover:hover){\n  button.imn-tool-row:hover,.imn-tool-action:not(:disabled):hover,.imn-tool-viewerButton:hover{background:var(--dsw-alias-interactive-bg-hover)}\n  .imn-tool-thumb:not(:disabled):hover .imn-tool-square{border-color:var(--dsw-alias-label-caption)}\n}\n";
   const post=body=>({method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
   async function request(path,init){
     const response=await fetch(base+path,{cache:'no-store',credentials:'same-origin',...init});
@@ -128,8 +234,8 @@ function createImagenModelSelect({ R, ui, createPortal, t: text, glyph }) {
     const label = (zh, en) => typeof text === 'function' ? text(zh, en) : en;
     const clsx = (...parts) => parts.filter(Boolean).join(' ');
     const names = {
-        model: () => label('生图模型', 'Image model'), resolution: () => label('分辨率', 'Resolution'),
-        off: () => label('关闭生图', 'Images off'), search: () => label('搜索模型', 'Search models'),
+        model: () => label('媒体模型', 'Media model'), resolution: () => label('分辨率', 'Resolution'),
+        off: () => label('关闭生成', 'Media off'), search: () => label('搜索模型', 'Search models'),
         clear: () => label('清除搜索', 'Clear search'), noResults: () => label('没有匹配的模型', 'No matching models'),
         empty: () => label('请在「插件 → Imagen → 配置」中添加模型或工作流', 'Add a model or workflow in Plugins → Imagen → Configuration'),
         loading: () => label('正在读取…', 'Loading…'), retry: () => label('重试', 'Retry'),
@@ -165,7 +271,14 @@ function createImagenModelSelect({ R, ui, createPortal, t: text, glyph }) {
         const visibleModels = groups.flatMap(group => group.models.map(model => ({ provider: group.id, model })));
         const currentIndex = visibleModels.findIndex(row => row.model.id === selected?.id);
         const activeIndex = Math.min(highlightedIndex ?? Math.max(0, currentIndex), visibleModels.length - 1);
-        const hasResolution = !!active && active.resolutionEnabled !== false && Array.isArray(active.resolutions) && active.resolutions.length > 0;
+        const visibleTiers = model => (model?.showResolution ?? model?.resolutionEnabled) === false ? [] : model?.resolutions || [];
+        const usesDefaults = model => model?.showResolution != null || !!model?.defaults;
+        const defaultTier = model => model?.defaults?.resolution ?? visibleTiers(model)[0] ?? '';
+        const tiers = visibleTiers(active);
+        const hasResolution = !!tiers.length;
+        const choices = tiers;
+        const currentTier = choices.includes(selected?.resolution) ? selected.resolution : defaultTier(active);
+        const currentLabel = currentTier;
         const displayName = active?.name || (selectedOff ? names.off() : names.model());
         const mode = active ? 'active' : selectedOff ? 'off' : loading ? 'loading' : 'off';
         const close = (restoreFocus = false) => {
@@ -193,12 +306,13 @@ function createImagenModelSelect({ R, ui, createPortal, t: text, glyph }) {
         };
         const chooseModel = model => {
             if (model.synthetic) return commit({ id: 'off', resolution: '' });
-            const tiers = model.resolutionEnabled === false ? [] : model.resolutions || [];
-            const resolution = tiers.includes(selected?.resolution) ? selected.resolution : tiers[0] || '';
+            // A blank selection follows the model's settings. Do not pin a
+            // session override merely because the user switched models.
+            const resolution = active?.id === model.id && hasResolution && currentTier !== defaultTier(model) ? currentTier : usesDefaults(model) ? '' : defaultTier(model);
             commit({ id: model.id, resolution });
         };
         const chooseResolution = resolution => {
-            if (active) commit({ id: active.id, resolution });
+            if (active) commit({ id: active.id, resolution: usesDefaults(active) && resolution === defaultTier(active) ? '' : resolution });
         };
         useEffect(() => { setOpen(false); setPane('root'); setQuery(''); setHighlightedIndex(null); }, [sessionId]);
         useEffect(() => {
@@ -218,6 +332,16 @@ function createImagenModelSelect({ R, ui, createPortal, t: text, glyph }) {
                 setHighlightedIndex(null);
             }
         }, [showSearch]);
+        useEffect(() => {
+            if (!open || pane === 'model') return;
+            if ((pane === 'resolution' && !hasResolution) || !active) {
+                setPane(active ? 'root' : 'model');
+                return;
+            }
+            const menu = menuRef.current;
+            const current = menu?.querySelector?.('[aria-checked="true"]') || menu?.querySelector?.('button:not(:disabled)');
+            current?.focus();
+        }, [open, pane, hasResolution, active?.id]);
         useEffect(() => {
             if (!open || pane !== 'model')
                 return;
@@ -282,11 +406,11 @@ function createImagenModelSelect({ R, ui, createPortal, t: text, glyph }) {
             }
         };
         let rowIndex = 0;
-        const currentAria = loading && !active && !selectedOff ? names.loading() : `${names.model()} · ${displayName}${hasResolution ? ` · ${selected.resolution || active.resolutions[0]}` : ''}`;
+        const currentAria = loading && !active && !selectedOff ? names.loading() : `${names.model()} · ${displayName}${hasResolution ? ` · ${currentLabel}` : ''}`;
         const menu = open && R.createElement(MenuSurface, { ref: menuRef, id: `${id}-menu`, className: 'imn-ms-menu', style: anchorStyle, role: pane === 'model' ? 'group' : 'menu', 'aria-label': pane === 'resolution' ? names.resolution() : names.model(), 'aria-busy': loading },
             pane === 'root' && R.createElement(R.Fragment, null,
                 R.createElement('button', { type: 'button', role: 'menuitem', className: 'imn-ms-cell', onClick: () => drill('model') }, R.createElement('span', { className: 'imn-ms-cellLabel' }, names.model()), R.createElement('span', { className: 'imn-ms-cellValue' }, displayName), R.createElement(IconChevronRightOutlineRegular, { className: 'imn-ms-cellChevron' })),
-                hasResolution && R.createElement('button', { type: 'button', role: 'menuitem', className: 'imn-ms-cell', onClick: () => drill('resolution') }, R.createElement('span', { className: 'imn-ms-cellLabel' }, names.resolution()), R.createElement('span', { className: 'imn-ms-cellValue' }, selected.resolution || active.resolutions[0]), R.createElement(IconChevronRightOutlineRegular, { className: 'imn-ms-cellChevron' }))),
+                hasResolution && R.createElement('button', { type: 'button', role: 'menuitem', className: 'imn-ms-cell', onClick: () => drill('resolution') }, R.createElement('span', { className: 'imn-ms-cellLabel' }, names.resolution()), R.createElement('span', { className: 'imn-ms-cellValue' }, currentLabel), R.createElement(IconChevronRightOutlineRegular, { className: 'imn-ms-cellChevron' }))),
             pane === 'model' && R.createElement(R.Fragment, null,
                 showSearch && R.createElement('div', { className: 'imn-ms-searchRow' }, R.createElement(Input, { ref: searchRef, className: clsx('imn-ms-search', query && 'imn-ms-searchWithQuery'), type: 'text', role: 'searchbox', 'aria-controls': `${id}-models`, 'aria-activedescendant': activeIndex >= 0 ? `${id}-model-${activeIndex}` : undefined, 'aria-label': names.search(), placeholder: names.search(), value: query, readOnly: loading, onChange: event => changeQuery(event.target.value) }), query && R.createElement('button', { type: 'button', className: 'imn-ms-searchClear', 'aria-label': names.clear(), disabled: loading, onClick: () => { changeQuery(''); searchRef.current?.focus(); } }, R.createElement(IconCloseFillRegular, null))),
                 loading && R.createElement('div', { className: 'imn-ms-status', role: 'status' }, names.loading()),
@@ -303,13 +427,14 @@ function createImagenModelSelect({ R, ui, createPortal, t: text, glyph }) {
                 })),
                 !loading && !error && (available.length === 0 ? R.createElement('div', { className: 'imn-ms-empty', role: 'status' }, names.empty()) : !visibleModels.length ? R.createElement('div', { className: 'imn-ms-empty', role: 'status' }, names.noResults()) : null)),
             pane === 'resolution' && hasResolution && R.createElement(R.Fragment, null,
+                R.createElement('button', { type:'button', role:'menuitem', className:'imn-ms-cell imn-ms-back', onClick:back }, glyph('left',16), label('返回','Back')),
                 error && R.createElement('div', { className: 'imn-ms-error', role: 'alert' }, R.createElement('span', null, typeof error === 'string' ? error : error.message || String(error)), R.createElement('button', { type: 'button', className: 'imn-ms-retry', onClick: onRetry }, names.retry())),
-                R.createElement('div', { className: clsx('imn-ms-groups', 'scrollable') }, ...active.resolutions.map(resolution => R.createElement('button', { key: resolution, type: 'button', role: 'menuitemradio', 'aria-checked': selected?.resolution === resolution, className: clsx('imn-ms-option', selected?.resolution === resolution && 'imn-ms-selected'), disabled: loading, onClick: () => chooseResolution(resolution) }, R.createElement('span', { className: 'imn-ms-optionCopy' }, R.createElement('span', { className: 'imn-ms-modelName' }, resolution)), R.createElement('span', { className: 'imn-ms-check' }, selected?.resolution === resolution ? R.createElement(IconCheckOutlineRegular, null) : null))))));
+                R.createElement('div', { className: clsx('imn-ms-groups', 'scrollable') }, ...choices.map(resolution => R.createElement('button', { key: resolution, type: 'button', role: 'menuitemradio', 'aria-checked': currentTier === resolution, className: clsx('imn-ms-option', currentTier === resolution && 'imn-ms-selected'), disabled: loading, onClick: () => chooseResolution(resolution) }, R.createElement('span', { className: 'imn-ms-optionCopy' }, R.createElement('span', { className: 'imn-ms-modelName' }, resolution)), R.createElement('span', { className: 'imn-ms-check' }, currentTier === resolution ? R.createElement(IconCheckOutlineRegular, null) : null))))));
         return R.createElement('div', { ref: rootRef, className: clsx('imn-ms-root', 'imn-composer'), 'data-state': mode, onKeyDown, onBlur: event => { if (event.relatedTarget instanceof Node && (rootRef.current?.contains(event.relatedTarget) || menuRef.current?.contains(event.relatedTarget))) return; close(); } },
             R.createElement('button', { ref: triggerRef, type: 'button', className: 'imn-ms-trigger', 'data-state': mode, style: anchorStyle, 'aria-label': currentAria, 'aria-haspopup': 'menu', 'aria-expanded': open, 'aria-controls': open ? `${id}-menu` : undefined, title: currentAria, 'aria-busy': loading, onClick: () => open ? close(true) : enter() },
                 glyph(mode === 'off' ? 'image-off' : 'image', 16, 'imn-ms-triggerIcon'),
                 R.createElement('span', { className: 'imn-ms-triggerLabel' }, displayName),
-                hasResolution && R.createElement('span', { className: 'imn-ms-triggerEffort' }, selected.resolution || active.resolutions[0]),
+                hasResolution && !!currentTier && R.createElement('span', { className: 'imn-ms-triggerEffort' }, currentTier),
                 loading ? R.createElement(StateDot, { state: 'ongoing' }) : R.createElement(IconChevronDownOutlineRegular, { className: clsx('imn-ms-chevron', open && 'imn-ms-chevronOpen') })),
             menu && createPortal(menu, document.body));
     };
@@ -398,7 +523,7 @@ function createImagenModelSelect({ R, ui, createPortal, t: text, glyph }) {
       const added = picker.candidates.filter(c => checked(c.id) && !configured.has(c.id)).map(create);
       return {defaultChecked, checked, rows:[...kept, ...added], forbidEmpty:rows.length>0 && !kept.length && !added.length};
     }
-    function discoveryDialog(picker, setPicker, state, workflows, accept) {
+    function discoveryDialog(picker, setPicker, state, workflows, accept, presetPicker) {
       if (!picker) return null;
       const query = picker.query.trim().toLowerCase();
       const visible = picker.candidates.filter(c => [c.id, c.name, c.path].some(value => value?.toLowerCase().includes(query)));
@@ -418,15 +543,16 @@ function createImagenModelSelect({ R, ui, createPortal, t: text, glyph }) {
       const empties = !workflows && state.forbidEmpty;
       return h(ui.Modal, {className:ms('fetchDialog'), open:true, onClose:cancel, closeLabel:t('关闭','Close'),
         title:workflows ? t('选择工作流','Choose workflows') : t('选择模型','Choose models'),
-        description:workflows ? t('勾选此目录中要使用的工作流。','Choose the workflows to use from this folder.') : t('这些是此提供商可用的模型。勾选的模型将组成模型列表。','These are the models this provider has available. Checked models make up the list.'),
+        description:workflows ? t('勾选此目录中要使用的工作流。','Choose the workflows to use from this folder.') : t('勾选要保留的模型。只有新增模型会预填能力，已有模型保留原设置。','Check the models to keep. Only new models get presets. Existing models keep their settings.'),
         footer:h(R.Fragment, null, h(ui.Button, {variant:'outline',onClick:cancel}, t('取消','Cancel')),
           h(ui.Button, {variant:'outline',disabled:empties,title:empties?t('请至少保留一个模型。','Keep at least one model checked.'):undefined,onClick:accept}, t('更新列表','Update list')))},
+        presetPicker,
         h('div', {className:ms('candidateToolbar')}, h('input', {className:ms('input','candidateSearch'), type:'search', value:picker.query, placeholder:search, 'aria-label':search,
           onChange:e=>setPicker({...picker,query:e.target.value})}), h(ui.Button, {variant:'ghost',size:'sm',disabled:!visible.length,onClick:()=>choose(visible,!all)}, all?t('取消全选','Deselect all'):t('全选','Select all'))),
         !visible.length ? h('p',{role:'status',className:ms('candidateEmpty')},workflows?t('没有匹配的工作流。','No matching workflows.'):t('没有匹配的模型。','No matching models.')) :
           h('ul',{className:ms('candidateList')},...visible.map(c=>h('li',{key:c.id,className:ms('candidate')},h('label',{className:ms('candidateLabel')},
             h('input',{type:'checkbox',checked:state.checked(c.id),onChange:e=>choose([c],e.target.checked)}),
-            h('span',{className:ms('candidateId'),title:c.name||c.id},workflows?(c.path||c.name):c.id))))));
+            h('span',{className:ms('candidateId'),title:workflows?c.name||c.id:c.id},workflows?(c.path||c.name):c.id))))));
     }
     const rowKeys = new WeakMap();
     const autofocusRows = new WeakSet();
@@ -444,7 +570,328 @@ function createImagenModelSelect({ R, ui, createPortal, t: text, glyph }) {
       return snapshot;
     }
     const modelIdError = (row, rows) => !row.id.trim() ? t('请输入模型 ID。','Enter a model ID.') : rows.some(other=>other!==row && other.id.trim()===row.id.trim()) ? t('模型 ID 已存在。','This model ID is already listed.') : '';
-    const newModel=c=>({id:c.id,supportsImages:false,resolutionEnabled:false,resolutions:[1024]});
+// Included in the settings factory. Presets are snapshots, never references to a
+// connection: copying one must not change its source or carry authentication.
+const protocolOptions=[['openai','OpenAI Images'],['gemini','Gemini'],['grok-image','Grok Images'],['grok-video','Grok Videos']];
+const authOptions=[['bearer','Bearer'],['google','x-goog-api-key']];
+const prefillRows=new WeakSet();
+const mediaProfile=(row,protocol)=>row.capabilities ? {protocol:row.protocol||protocol,capabilities:row.capabilities,defaults:row.defaults||{}} : resolveProfile(row,protocol);
+function defaultModelName(id) {
+  return id.trim().replace(/[-_\s]+/g,'-').replace(/(^|[-/:])([a-z][a-z0-9]*)/gi,(_,sep,word)=>
+    sep+(word.toLowerCase()==='gpt'?'GPT':word[0].toUpperCase()+word.slice(1).toLowerCase()));
+}
+function newModel(id,protocol,preset) {
+  return {id,name:defaultModelName(id),...(preset||profileFor(id.trim(),protocol))};
+}
+const pickerVisible=(row,tiers)=>row.showResolution??row.resolutionEnabled??(tiers?.length>1);
+function editMediaModel(row,patch,protocol) {
+  const prefill=prefillRows.has(row)&&!Object.keys(patch).some(key=>key!=='id'&&key!=='name');
+  const next={...row,...patch};
+  if('id' in patch&&!('name' in patch)&&(row.name==null||row.name===defaultModelName(row.id)))next.name=defaultModelName(next.id);
+  if(prefill){
+    if('id' in patch)Object.assign(next,profileFor(patch.id.trim(),protocol));
+    prefillRows.add(next);
+  }
+  rowKeys.set(next,rowKey(row));
+  return next;
+}
+function serializeModel(row){
+  if(!row.capabilities)return row;
+  const {protocol,capabilities,defaults}=normalizeProfile(row);
+  return {...row,protocol,capabilities,defaults,showResolution:pickerVisible(row,capabilities.resolutions),
+    outputTypes:capabilities.outputTypes,supportsImages:capabilities.maxImages>0,resolutions:capabilities.resolutions,
+    ratios:capabilities.ratios??[],resolutionEnabled:Boolean(capabilities.resolutions?.length||capabilities.customSize)};
+}
+function profileError(row){
+  if(!row.capabilities)return '';
+  try {normalizeProfile(row);return '';}
+  catch(error){return profileMessage(error.message);}
+}
+function profileMessage(message){
+  const descriptions={
+    'Invalid media protocol or capabilities.':'请检查协议和模型能力。',
+    'Invalid aspect ratio.':'宽高比应为两个正数，中间用英文冒号分隔。',
+    'Expected a pixel count or WIDTHxHEIGHT.':'分辨率应为短边像素数或宽x高。',
+    'Select at least one output type.':'请至少选择一种输出类型。',
+    'Invalid image count limit.':'请检查图片输入和输出上限。',
+    'Transparent backgrounds require PNG or WebP.':'透明背景需要 PNG 或 WebP，请更改默认格式或背景。',
+    'Default resolution and aspect ratio conflict.':'默认尺寸与宽高比冲突，请检查分辨率。',
+    'Invalid media duration or frame range.':'请检查时长、帧数和帧间隔的上下限。',
+    'Reference resolutions must be supported video resolutions.':'参考图模式的分辨率必须包含在视频分辨率选项中。',
+    'SVG layering requires image input.':'SVG 分层需要开启图片输入。'
+  };
+  const translated=descriptions[message]||message
+    .replace(/^Expected distinct (\w+) options\.$/,'请为 $1 设置不重复的选项，最多 128 项。')
+    .replace(/^Invalid (\w+) option\.$/,'请检查 $1 的选项格式。')
+    .replace(/^Unsupported (\w+) option: (.+)\.$/,'$1 不支持选项 $2。')
+    .replace(/^Invalid capability: (\w+)\.$/,'请检查能力设置：$1。')
+    .replace(/^Invalid default for (\w+)\.$/,'请为 $1 重新选择有效的默认值。');
+  return t(translated,message);
+}
+function mediaSelect(label,value,options,change,props={}) {
+  return h('label',{className:ms('modelField'),key:label},h('span',{className:ms('modelFieldLabel')},label),
+    h('select',{className:ms('input','selectInput'),value:value??'','aria-label':label,onChange:e=>change(e.target.value),...props},
+      ...options.map(([key,name])=>h('option',{key,value:key},name))));
+}
+function presetSources({presets,connections}) {
+  const labels={basic:t('通用图片','Basic image'),gpt:'GPT Image · Flare / Sunburst',gemini:'Gemini · Nano Banana 3',grok:'Grok Imagine Image 2.0',quality:'Grok Imagine Image Quality',video:'Grok Imagine Video 1.5'};
+  const entries=Object.entries(PROFILES).map(([id,profile])=>[id,labels[id]||id,profile]);
+  for(const preset of presets)entries.push(['preset:'+preset.name,t('预设 · ','Preset · ')+preset.name,preset]);
+  for(const connection of connections){
+    for(const model of connection.models){
+      if(model.id.trim()&&!profileError(model))entries.push(['row:'+rowKey(model),`${connection.name||connection.id} · ${model.id}`,mediaProfile(model,connection.protocol)]);
+    }
+  }
+  return entries;
+}
+function chosenPreset(media,key){
+  if(!key)return;
+  const selected=presetSources(media).find(([id])=>id===key);
+  return selected&&normalizeProfile(selected[2]);
+}
+function presetSelect(media,label,key,change,placeholder=t('选择预设或复制其他模型','Select a preset or copy a model')){
+  return mediaSelect(label,key,[['',placeholder],...presetSources(media)],value=>{if(value||key)change(value);});
+}
+function presetDialog(media){
+  const {dialog,c,openDialog,update,savePresets,presets}=media;
+  const save=dialog.kind==='save', batch=dialog.kind==='batch';
+  const change=patch=>openDialog({...dialog,error:'',...patch}), close=()=>openDialog(null);
+  const cancel=h(ui.Button,{variant:'outline',onClick:close},t('取消','Cancel'));
+  const title=save?t('另存为预设','Save as preset'):batch?t('批量应用预设','Apply preset to models'):t('管理预设','Manage presets');
+  function add(records){
+    try{
+      const names=new Set(presets.map(p=>p.name));
+      const incoming=records.map(record=>{
+        const name=typeof record?.name==='string'?record.name.trim():'';
+        if(!name||!protocolOptions.some(([id])=>id===record.protocol)||!Array.isArray(record.capabilities?.outputTypes))throw Error(t('预设需要名称、协议和模型能力。','A preset needs a name, protocol and capabilities.'));
+        if(names.has(name))throw Error(t('预设名称已存在：','Duplicate preset name: ')+name);
+        names.add(name);
+        return {name,...normalizeProfile(record)};
+      });
+      if(!incoming.length)throw Error(t('未找到预设。','No presets found.'));
+      savePresets([...presets,...incoming]);
+      if(save)close();else change({json:'',notice:t(`已导入 ${incoming.length} 个预设。`,`Imported ${incoming.length} presets.`)});
+    }catch(error){change({error:profileMessage(error.message)});}
+  }
+  function importText(){
+    let data;
+    try{data=JSON.parse(dialog.json);}catch{return change({error:t('请输入有效的 JSON。','Enter valid JSON.')});}
+    add(Array.isArray(data)?data:[data]);
+  }
+  function applyBatch(){
+    const profile=chosenPreset(media,dialog.preset);
+    if(!profile)return;
+    update({models:c.models.map(row=>dialog.selected.includes(rowKey(row))?editMediaModel(row,profile,c.protocol):row)});
+    close();
+  }
+  function exportText(items){
+    const profiles=items.map(p=>({name:p.name,...normalizeProfile(p)}));
+    change({json:JSON.stringify(profiles,null,2),notice:t('已生成预设 JSON，可复制到其他连接或设备。','Copy the JSON to another connection or device.')});
+  }
+  const description=batch?t('只替换所选模型的协议、能力和默认值，保留模型 ID 和名称。','Replace the protocol, capabilities and defaults. Model IDs and names stay the same.'):
+    save?t('保存这套协议、能力和默认值，供其他模型复用。预设不含地址或密钥。','Reuse this protocol, capabilities and defaults on other models. URLs and keys are excluded.'):
+    t('导出后复制下方的 JSON，或粘贴其他预设的 JSON 再导入。保存提供商后生效。','Copy the JSON after exporting, or paste preset JSON below to import it. Apply the provider changes to keep your edits.');
+  return h(ui.Modal,{className:ms('fetchDialog'),open:true,onClose:close,closeLabel:t('关闭','Close'),title,description,
+    footer:save?h(R.Fragment,null,cancel,h(ui.Button,{disabled:!dialog.name.trim(),onClick:()=>add([{name:dialog.name,...dialog.profile}])},t('添加预设','Add preset'))):
+      batch?h(R.Fragment,null,cancel,h(ui.Button,{disabled:!dialog.selected.length||!chosenPreset(media,dialog.preset),onClick:applyBatch},t('应用预设','Apply preset'))):
+      h(ui.Button,{variant:'outline',onClick:close},t('完成','Done'))},
+    h('div',{className:ms('mediaStack')},
+      save&&field(t('预设名称','Preset name'),dialog.name,name=>change({name}),{autoFocus:true}),
+      batch&&h(R.Fragment,null,presetSelect(media,t('能力预设','Capability preset'),dialog.preset,preset=>change({preset})),
+        h('div',{className:ms('modelListHead')},h('span',{className:ms('modelFieldLabel')},t('应用到','Apply to')),
+          button(dialog.selected.length===c.models.length?t('取消全选','Deselect all'):t('全选','Select all'),()=>change({selected:dialog.selected.length===c.models.length?[]:c.models.map(rowKey)}),false,ms('linkButton'))),
+        h('ul',{className:ms('candidateList')},...c.models.map((row,index)=>{
+          const key=rowKey(row);
+          return h('li',{key,className:ms('candidate')},h('label',{className:ms('candidateLabel')},
+            h('input',{type:'checkbox',checked:dialog.selected.includes(key),onChange:e=>change({selected:e.target.checked?[...dialog.selected,key]:dialog.selected.filter(k=>k!==key)})}),
+            h('span',{className:ms('candidateId'),title:row.id},row.id||'#'+(index+1))));
+        }))),
+      !save&&!batch&&h(R.Fragment,null,
+        presets.length>0&&h('ul',{className:ms('candidateList')},...presets.map(p=>h('li',{key:p.name,className:ms('candidateLabel')},
+          h('span',{className:ms('candidateId'),title:p.name},p.name),
+          button(t('导出','Export'),()=>exportText([p]),false,ms('linkButton')),
+          h('button',{type:'button',className:ms('iconButton','iconButtonDanger'),'aria-label':t('删除预设 ','Delete preset ')+p.name,onClick:()=>{savePresets(presets.filter(v=>v!==p));change({notice:''});}},h(ui.IconTrashOutlineRegular,{size:14}))))),
+        h('label',{className:ms('modelField')},h('span',{className:ms('modelFieldLabel')},t('预设 JSON','Preset JSON')),
+          h('textarea',{className:ms('input','presetJson'),rows:6,spellCheck:false,value:dialog.json,onChange:e=>change({json:e.target.value,notice:''})})),
+        h('div',{className:ms('modelListHead')},button(t('全部导出','Export all'),()=>exportText(presets),!presets.length,ms('secondaryButton')),
+          button(t('导入 JSON','Import JSON'),importText,!dialog.json.trim(),ms('secondaryButton'))),
+        dialog.notice&&h('p',{role:'status',className:ms('modelHint')},dialog.notice)),
+      dialog.error&&h('p',{role:'alert',className:ms('error')},dialog.error)));
+}
+
+// Keep separators in a draft while the user is still typing. Only the parsed
+// array is part of the model, so raw editing text cannot leak into a preset.
+const listDrafts=new WeakMap(), pendingChoice=new WeakMap(), fixedSizeRatio=new WeakMap();
+function mediaEditor(row,update,position,media){
+  const profile=mediaProfile(row,media.protocol);
+  const {protocol,capabilities:c,defaults}=profile;
+  const allowed=Object.values(PROFILES).filter(p=>p.protocol===protocol).reduce((out,p)=>({...out,...p.capabilities}),{});
+  const error=profileError(row);
+  const inputImages=Number(c.maxImages)>0;
+  const video=protocol==='grok-video';
+  const gif=c.outputTypes.includes('gif');
+  const change=patch=>{
+    const next=patch.defaults;
+    if(next){
+      const caps=patch.capabilities??c;
+      const previous=fixedSizeRatio.get(defaults);
+      if(/^\d+x\d+$/.test(next.resolution??defaultResolution(caps.resolutions))){
+        const ratio=next.aspect_ratio??previous;
+        if(ratio)fixedSizeRatio.set(next,ratio);
+        delete next.aspect_ratio;
+      }else if(previous&&caps.ratios?.includes(previous))next.aspect_ratio??=previous;
+    }
+    update({...profile,...patch});
+  };
+  const caps=patch=>change({capabilities:{...c,...patch}});
+  const fallback=t('服务商默认','Provider default');
+  const optionNames={auto:t('自动','Auto'),low:t('低','Low'),medium:t('中','Medium'),high:t('高','High'),xhigh:t('极高','Extra high'),max:t('最高','Maximum'),minimal:t('最低','Minimal'),opaque:t('不透明','Opaque'),transparent:t('透明','Transparent')};
+  const optionName=value=>Object.hasOwn(optionNames,value)?optionNames[value]:value;
+  const setDefault=(key,value)=>{
+    const next={...defaults};
+    if(value===''||value===undefined)delete next[key];else next[key]=value;
+    change({defaults:next});
+  };
+  function defaultSelect(key,label,list){
+    if(!list?.length&&defaults[key]==null)return;
+    const options=(list||[]).map(value=>[value,optionName(value)]);
+    if(key==='resolution'||key==='aspect_ratio'){
+      if(key==='aspect_ratio'&&/^\d+x\d+$/.test(defaults.resolution??defaultResolution(c.resolutions)))return;
+      const selected=defaults[key]??(key==='resolution'?defaultResolution(list):defaultRatio(list));
+      return mediaSelect(label,selected,options,v=>setDefault(key,list.find(option=>String(option)===v)));
+    }
+    if(defaults[key]!=null&&!list?.includes(defaults[key]))options.push([defaults[key],`${defaults[key]} · ${t('不可用','Unavailable')}`]);
+    return mediaSelect(label,defaults[key],[['',fallback],...options],v=>setDefault(key,list?.find(option=>String(option)===v)));
+  }
+  function numeric(label,key,min=0,max,asDefault=false){
+    if(!asDefault&&!(key in allowed))return;
+    const disabled=key==='maxVoices'&&!c.audio;
+    const value=disabled?0:(asDefault?defaults:c)[key];
+    return field(label,value,raw=>{
+      const n=raw===''?'':Number(raw);
+      if(asDefault)setDefault(key,n);else caps({[key]:n});
+    },{min,max,disabled,step:1,type:'number',inputMode:'numeric','aria-label':label,placeholder:asDefault?fallback:undefined});
+  }
+  function optionList(key,label){
+    if(!(key in allowed))return;
+    return field(label,listDrafts.get(c[key])??c[key]?.join(', ')??'',raw=>{
+      const values=raw.split(/[\s,，]+/).filter(v=>v&&!((key==='resolutions'||key==='quality')&&v==='auto')).map(v=>key==='resolutions'&&protocol==='openai'&&/^\d+$/.test(v)?Number(v):v);
+      listDrafts.set(values,raw);
+      if(key==='resolutions'||key==='ratios'){
+        // Keep the user's choice while the list is temporarily empty during typing.
+        const setting=key==='resolutions'?'resolution':'aspect_ratio';
+        const preferred=defaults[setting]??pendingChoice.get(c[key]);
+        const next={...defaults};
+        if(values.includes(preferred))next[setting]=preferred;
+        else if(preferred!=null){pendingChoice.set(values,preferred);delete next[setting];}
+        return change({capabilities:{...c,[key]:values},defaults:next});
+      }
+      caps({[key]:values});
+    },{'aria-label':label,spellCheck:false,autoCapitalize:'none'});
+  }
+  function optionBox(key,label,help,checked,disabled,onChange){
+    // Keep the entire label hoverable even when the underlying checkbox is disabled.
+    return h(ui.Tooltip,{key,label:help,side:'top',portal:true,delayMs:350,focusDelayMs:0},
+      h('span',{className:ms('optionHint'),'data-disabled':disabled||undefined,tabIndex:disabled?0:undefined},
+        h(ui.Checkbox,{label,checked,disabled,onChange,'aria-description':help})));
+  }
+  function flag(key,label,help,disabled=false){
+    if(!(key in allowed))return;
+    return optionBox(key,label,help,!!c[key]&&!disabled,disabled,value=>{
+      if(key==='audio'&&!value){
+        const {audio,...withoutAudio}=defaults;
+        change({capabilities:{...c,audio:false},defaults:withoutAudio});
+      }else caps({[key]:value});
+    });
+  }
+  function choices(key,label,disabled=false){
+    const values=allowed[key];
+    if(!values)return;
+    const labels={image:t('图片','Image'),video:t('视频','Video'),gif:'GIF',svg:'SVG',upscale:t('放大','Upscale'),layers:t('图层分解','Layers')};
+    const tips={
+      image:t('生成静态图片。','Generate still images.'),video:t('生成视频。','Generate video.'),
+      gif:t('生成 GIF 动图。','Generate animated GIFs.'),svg:t('生成可缩放的矢量图。','Generate scalable vector graphics.'),
+      png:t('无损图片，支持透明背景。','Lossless images with transparency.'),jpeg:t('有损压缩，不支持透明背景。','Lossy compression without transparency.'),webp:t('支持压缩和透明背景。','Supports compression and transparency.'),
+      auto:t('由服务商决定背景。','Let the provider choose the background.'),opaque:t('背景完全不透明。','Use a fully opaque background.'),transparent:t('保留透明区域，需要 PNG 或 WebP。','Keep transparent areas. Requires PNG or WebP.'),
+      upscale:t('放大输入图片的分辨率。','Increase the resolution of input images.'),layers:t('将输入图片拆成独立图层。','Separate an input image into layers.')
+    };
+    const current=c[key]||[];
+    return h('fieldset',{'aria-label':label+' '+position},h('legend',{className:ms('modelFieldLabel')},label),
+      h('div',{className:ms('modelInputChoices')},...values.map(value=>{
+        const checked=current.includes(value);
+        const onlyOutput=key==='outputTypes'&&checked&&current.length===1;
+        const help=disabled?t('请先开启图片输入。','Enable image input first.'):onlyOutput?t('至少保留一种输出类型。','Keep at least one output type.'):tips[value];
+        return optionBox(value,labels[value]||optionName(value),help,checked&&!disabled,disabled||onlyOutput,on=>{
+          if(onlyOutput&&!on)return;
+          const next={[key]:values.filter(v=>v===value?on:current.includes(v))};
+          if(key==='outputTypes'&&value==='gif'&&on){
+            for(const limit of ['maxFrames','minFrameDuration','maxFrameDuration'])next[limit]=c[limit]??allowed[limit];
+          }
+          caps(next);
+        });
+      })));
+  }
+  const picker=t('在会话中显示分辨率','Show resolution in the composer');
+  const description=t('隐藏选择器不改变默认值，模型仍可按需指定分辨率。','Hiding the picker keeps your default. The model can still specify a resolution.');
+  const showResolution=pickerVisible(row,c.resolutions);
+  const enabled=!!c.resolutions?.length;
+  const setImages=checked=>caps({maxImages:checked?allowed.maxImages:0});
+  return h('section',{className:ms('mediaStack','mediaEditor'),'aria-label':t('模型设置 ','Model settings ')+position},
+    h('div',{className:ms('mediaGrid')},mediaSelect(t('接口协议','Protocol'),protocol,protocolOptions,value=>update(profileFor('',value)))),
+    h('p',{className:ms('modelHint')},t('按服务商的接口选择。切换协议会重置下方的模型能力和默认值。','Match the provider’s API. Switching protocols resets the capabilities and defaults below.')),
+    h('div',{className:ms('modelTypes')},
+      h('fieldset',{'aria-label':t('输入类型','Input types')+' '+position},h('legend',{className:ms('modelFieldLabel')},t('输入类型','Input types')),
+        h('div',{className:ms('modelInputChoices')},optionBox('text',t('文本','Text'),t('支持文字提示，始终开启。','Text prompts are always supported.'),true,true),
+          optionBox('images',video?t('参考图','Reference images'):t('图片','Image'),video?t('参考图引导画面内容，不固定出现时间。','Guide the video without pinning a frame to a particular time.'):t('允许使用参考图或编辑已有图片。','Use references or edit existing images.'),inputImages,false,setImages))),
+      choices('outputTypes',t('输出类型','Output types'))),
+    h('div',{className:ms('modelReasoningHead')},h('span',{className:ms('modelFieldLabel','modelReasoningLabel')},picker,
+      h(ui.Tooltip,{label:description,side:'top',portal:true,openOnClick:true},h('button',{type:'button',className:ms('helpButton'),'aria-label':description},'?'))),
+      h(ui.Switch,{label:picker+' '+position,checked:enabled&&showResolution,disabled:!enabled,onChange:showResolution=>update({...profile,showResolution})})),
+    h('div',{className:ms('mediaStack')},
+      h('span',{className:ms('modelCatalogTitle')},t('默认值','Defaults')),
+      h('div',{className:ms('mediaGrid')},
+        defaultSelect('resolution',t('分辨率','Resolution'),c.resolutions),defaultSelect('aspect_ratio',t('宽高比','Aspect ratio'),c.ratios),
+        defaultSelect('quality',t('成图质量','Quality'),c.quality),defaultSelect('complexity',t('思考程度','Complexity'),c.complexity),
+        defaultSelect('format',t('格式','Format'),c.format),defaultSelect('background',t('背景','Background'),c.background),
+        (c.maxCount>1||defaults.count!=null)&&numeric(t('图片数量','Image count'),'count',1,c.maxCount,true),
+        (c.maxDuration||defaults.duration!=null)?numeric(t('时长（秒）','Duration (s)'),'duration',c.minDuration||1,c.maxDuration,true):null,
+        (c.audio||defaults.audio!=null)&&mediaSelect(t('声音','Audio'),defaults.audio,[['',fallback],['true',t('生成声音','Generate audio')],['false',t('静音','Mute')]],value=>setDefault('audio',value===''?'':value==='true'))),
+      h('p',{className:ms('modelHint')},t('模型可以按本次请求调整默认值，不会改写设置。','The model can override these defaults for one request without changing your settings.'))),
+    h('details',{className:ms('mediaDetails')},h('summary',null,t('复制模型设置或保存预设','Copy settings or save a preset')),
+      h('div',{className:ms('mediaStack')},
+        h('p',{className:ms('modelHint')},t('选择后会替换当前模型的协议、能力和默认值，保留 ID 和名称。','Selecting a source replaces this model’s protocol, capabilities and defaults. Its ID and name stay the same.')),
+        h('div',{className:ms('mediaPresetRow')},
+          presetSelect(media,t('应用能力预设','Apply capability preset'),'',key=>update(chosenPreset(media,key))),
+          button(t('另存为预设','Save as preset'),()=>media.openDialog({kind:'save',profile,name:''}),!!error,ms('addModelButton'))))),
+    h('details',{className:ms('mediaDetails')},h('summary',null,t('模型支持的选项和上限','Supported options and limits')),
+      h('div',{className:ms('mediaStack')},
+        h('p',{className:ms('modelHint')},t('这里决定助手能用哪些参数。按服务商文档填写原始值，用逗号分隔。留空可清除该组选项。','These settings control which parameters the assistant can use. Enter comma-separated values from the provider’s docs. Clear a list to remove its options.')),
+        h('div',{className:ms('mediaGrid')},
+          optionList('resolutions',protocol==='openai'?t('分辨率（短边像素或宽x高）','Resolutions (short edge or WxH)'):t('分辨率选项','Resolution options')),
+          optionList('referenceResolutions',t('使用参考图时可选的分辨率','Reference resolutions')),
+          optionList('ratios',t('宽高比选项','Aspect ratio options')),optionList('quality',t('成图质量选项','Quality options')),
+          optionList('complexity',t('思考程度选项','Complexity options')),
+          numeric(video?t('参考图上限','Max reference images'):t('图片输入上限','Max input images'),'maxImages'),
+          allowed.maxCount>1&&numeric(t('图片输出上限','Max image count'),'maxCount',1),
+          gif&&numeric(t('GIF 帧数上限','Max GIF frames'),'maxFrames',2),
+          gif&&numeric(t('最短帧间隔（毫秒）','Min frame delay (ms)'),'minFrameDuration',1),
+          gif&&numeric(t('最长帧间隔（毫秒）','Max frame delay (ms)'),'maxFrameDuration',1),
+          numeric(t('最短时长（秒）','Min duration (s)'),'minDuration',1),numeric(t('最长时长（秒）','Max duration (s)'),'maxDuration',1),
+          numeric(t('关键帧上限','Max keyframes'),'maxKeyframes'),numeric(t('参考音色上限','Max voices'),'maxVoices')),
+        h('div',{className:ms('modelTypes')},choices('format',t('静态图片格式','Image formats')),choices('background',t('背景模式','Background modes')),choices('task',t('图片处理','Image tasks'),!inputImages)),
+        h('div',{className:ms('modelInputChoices')},
+          flag('customSize',t('自定义尺寸','Custom size'),t('允许指定列表外的图片尺寸。','Allow image sizes outside the list.')),
+          flag('customRatio',t('自定义比例','Custom ratio'),t('允许指定列表外的宽高比。','Allow aspect ratios outside the list.')),
+          flag('mask',t('遮罩','Mask'),t('用遮罩限定修改区域。需要开启图片输入。','Limit edits to a masked area. Requires image input.'),!inputImages),
+          flag('markup',t('标注层','Markup'),t('用箭头、圈画或文字说明怎么改图。需要开启图片输入。','Guide edits with arrows, outlines or notes. Requires image input.'),!inputImages),
+          flag('compression',t('压缩','Compression'),t('勾选 JPEG 或 WebP 后可调整压缩程度。','Enable JPEG or WebP to adjust compression.'),!c.format?.some(v=>v==='jpeg'||v==='webp')),
+          flag('async',t('异步生成','Async generation'),t('提交后由 Imagen 凭任务 ID 查询结果。','Imagen uses a task ID to retrieve the result later.')),
+          flag('firstFrame',t('首帧','First frame'),t('用图片指定视频的开头画面。','Pin an image to the start of the video.')),
+          flag('lastFrame',t('尾帧','Last frame'),t('用图片指定视频的结尾画面。','Pin an image to the end of the video.')),
+          flag('audio',t('音轨','Audio generation'),t('允许生成带声音的视频。','Allow videos with sound.')),
+          flag('customVoices',t('自定义音色','Custom voices'),t('使用已授权的音频链接。需要开启音轨并设置参考音色上限。','Use authorized audio URLs. Enable audio and set a positive voice limit first.'),!c.audio||!c.maxVoices)))),
+    error&&h('p',{className:ms('error'),role:'alert','aria-invalid':true,tabIndex:-1},error));
+}
     const levelsOf = item => item.resolutions ?? [1024];
     function levelError(levels, index) {
       const value = Number(levels[index]);
@@ -487,22 +934,7 @@ function createImagenModelSelect({ R, ui, createPortal, t: text, glyph }) {
       return {expanded, toggle:id=>setExpanded(ids=>ids.includes(id)?ids.filter(x=>x!==id):[...ids,id]),dragging,start,target,over,preview,
         end(){start(null);over(null);}};
     }
-    function outputEditor(item, update, position) {
-      const outputs = item.outputTypes ?? ['image'];
-      const label = t('输出类型','Output types');
-      const options = [['image', t('图片','Image')], ['gif', 'GIF']];
-      return h('fieldset',{'aria-label':label+' '+position},
-        h('legend',{className:ms('modelFieldLabel')},label),
-        h('div',{className:ms('modelInputChoices')},...options.map(([type, name]) => {
-          const checked = outputs.includes(type);
-          const disabled = checked && outputs.length === 1;
-          return h(ui.Checkbox,{key:type,label:name,checked,disabled,onChange:enabled=>{
-            if (disabled && !enabled) return;
-            update({outputTypes:options.map(([value])=>value).filter(value=>value===type?enabled:outputs.includes(value))});
-          }});
-        })));
-    }
-    function modelRow(item, update, remove, apiModel, rows, reorder, editor) {
+    function modelRow(item, update, remove, apiModel, rows, reorder, editor, media) {
       const index = rows.indexOf(item), position = index + 1;
       const key = apiModel ? rowKey(item) : item.id;
       const idError = apiModel && modelIdError(item,rows);
@@ -527,8 +959,8 @@ function createImagenModelSelect({ R, ui, createPortal, t: text, glyph }) {
       const name=t('显示名称','Display name');
       const options=t('模型选项','Model options');
       const alias=item.name===id?'':item.name||'';
-      const hint=t('Imagen 将模型 ID 发给提供商。显示名称只用于模型列表，留空时显示模型 ID。','Requests use the model ID. The display name only appears in the picker and defaults to the model ID.');
-      const invalid=idError||levelsOf(item).some((_,i)=>levelError(levelsOf(item),i));
+      const hint=t('请求使用原始模型 ID。显示名称可自行修改。','Requests use the model ID. You can edit the display name.');
+      const invalid=idError||(apiModel?profileError(item):levelsOf(item).some((_,i)=>levelError(levelsOf(item),i)));
       return h('div',{key,className:ms('modelEntry'),'data-row-key':key,'data-invalid':!!invalid||undefined,'data-dragging':editor.dragging===key||undefined,
         draggable:!expanded||undefined,
         onDragStart:expanded?undefined:e=>{e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('application/x-imagen-model-order',String(position));editor.start(key);editor.preview.start(e,e.currentTarget);},
@@ -544,7 +976,7 @@ function createImagenModelSelect({ R, ui, createPortal, t: text, glyph }) {
               input(idLabel,id,{readOnly:!apiModel,autoFocus:autofocusRows.has(item),onChange:apiModel?e=>update({id:e.target.value}):undefined,'aria-invalid':!!idError,'aria-describedby':idError?`imn-id-${key}`:undefined}),
               idError&&h('small',{id:`imn-id-${key}`,className:ms('error')},idError)),
             h('label',{className:ms('modelField','modelName')},h('span',{className:ms('modelFieldLabel')},name),
-              input(name,item.name||'',{readOnly:!apiModel,placeholder:apiModel?t('留空时使用模型 ID','Defaults to the model ID'):name,onChange:e=>update({name:e.target.value})})))
+              input(name,item.name??(apiModel?defaultModelName(id):''),{readOnly:!apiModel,onChange:e=>update({name:e.target.value})})))
           :h('div',{className:ms('modelSummary'),onClick:()=>editor.toggle(key)},
             h('span',{className:ms('modelSummaryId'),title:id,'data-unnamed':!id||undefined},id||idLabel),
             alias&&h('span',{className:ms('modelSummaryName'),title:alias},alias)),
@@ -554,9 +986,9 @@ function createImagenModelSelect({ R, ui, createPortal, t: text, glyph }) {
             onClick:e=>{e.currentTarget.focus();editor.toggle(key);}},h(expanded?ui.IconChevronDownOutlineRegular:ui.IconChevronRightOutlineRegular,{size:14})),
           h('button',{type:'button',className:ms('iconButton','iconButtonDanger'),'aria-label':t('删除模型','Delete model')+' '+position,title:t('删除模型','Delete model'),onClick:remove},h(ui.IconTrashOutlineRegular,{size:14})),
           expanded&&apiModel&&h('p',{className:ms('modelHint')},hint),
-          expanded && h('div',{className:ms('modelAdvanced')},h('div',{className:ms('modelTypes')},h('fieldset',{'aria-label':t('输入类型','Input types')+' '+position},
+          expanded && (apiModel?mediaEditor(item,update,position,media):h('div',{className:ms('modelAdvanced')},h('div',{className:ms('modelTypes')},h('fieldset',{'aria-label':t('输入类型','Input types')+' '+position},
             h('legend',{className:ms('modelFieldLabel')},t('输入类型','Input types')),h('div',{className:ms('modelInputChoices')},
-              h(ui.Checkbox,{label:t('文本','Text'),checked:promptAllowed&&item.supportsPrompt!==false,disabled:true}),h(ui.Checkbox,{label:t('图片','Image'),checked:imageAllowed&&(item.supportsImages??!apiModel),disabled:!imageAllowed,onChange:supportsImages=>update({supportsImages})}))),apiModel&&outputEditor(item,update,position)),resolutionEditor(item,update,position,sizeAllowed))));
+              h(ui.Checkbox,{label:t('文本','Text'),checked:promptAllowed&&item.supportsPrompt!==false,disabled:true}),h(ui.Checkbox,{label:t('图片','Image'),checked:imageAllowed&&(item.supportsImages??!apiModel),disabled:!imageAllowed,onChange:supportsImages=>update({supportsImages})})))),resolutionEditor(item,update,position,sizeAllowed)))));
     }
     // Adapted from DSH ApiKeyInput, apiKeyFailure and EditorFooter (MIT).
     function keyFailure({apiKey:raw='',hasKey}) {
@@ -600,11 +1032,12 @@ function createImagenModelSelect({ R, ui, createPortal, t: text, glyph }) {
               h('path',{d:eye+(revealed?'M2.5 2.5L13.5 13.5':'M10 8C10 9.1 9.1 10 8 10C6.9 10 6 9.1 6 8C6 6.9 6.9 6 8 6C9.1 6 10 6.9 10 8Z')})))),
         error&&h('p',{className:ms('error')},error));
     }
-    function editorFooter({saving,creating,blocked,cancel,submit,note,hint}) {
+    function editorFooter({saving,creating,blocked,cancel,submit,note,hint,dirty}) {
       const label=creating ? saving?t('创建中…','Creating…'):t('创建提供商','Create provider')
         : saving?t('保存中…','Applying…'):t('保存','Apply');
       return h('div',{className:ms('editorFooter','editorFooterSticky')},
-        h('div',{className:ms('editorNotes')},note?h('p',{className:ms('error'),role:'alert'},note):hint&&h('p',{className:ms('notice')},hint)),
+        h('div',{className:ms('editorNotes')},note?h('p',{className:ms('error'),role:'alert'},note):hint&&h('p',{className:ms('notice')},hint),
+          dirty&&!saving&&!note&&h('p',{role:'status',className:ms('notice')},creating?t('尚未保存。请创建提供商以保留修改。','Unsaved changes. Create the provider to keep them.'):t('尚未保存。请点击「保存」以保留修改。','Unsaved changes. Select Apply to keep them.'))),
         h('div',{className:ms('editorActions')},button(t('取消','Cancel'),cancel,saving,ms('secondaryButton')),
           button(label,submit,!!(saving||blocked),ms('primaryButton'))));
     }
@@ -619,10 +1052,12 @@ function createImagenModelSelect({ R, ui, createPortal, t: text, glyph }) {
         return ['http:','https:'].includes(u.protocol)&&!u.username&&!u.password&&!u.search&&!u.hash?u.origin:'';
       } catch {return '';}
     }
-    function Connection({c,update,remove,editing,toggle,original,revision,actions={},notice}){
+    function Connection({c,update,remove,editing,toggle,original,revision,actions={},notice,presets=[],savePresets,connections=[]}){
       const [advanced,setAdvanced]=R.useState(!c.url||!!c.keyNeedsApproval),[modelsOpen,setModelsOpen]=R.useState(true);
       const [catalog,setCatalog]=R.useState(null),[busy,work]=R.useState(false),[err,fail]=R.useState('');
       const [checkedUrl,checkUrl]=R.useState(false);
+      const [dialog,openDialog]=R.useState(null);
+      const protocol=c.protocol||'openai', auth=c.auth||'bearer';
       const editor=useRowEditor(),error=keyFailure(c);
       const keyInput=useApiKeyInput(c,update,actions.saving||c.keyWritable===false,error);
       const reuse=!!c.hasKey&&!c.clearKey&&!c.apiKey;
@@ -632,20 +1067,26 @@ function createImagenModelSelect({ R, ui, createPortal, t: text, glyph }) {
       const urlError=checkedUrl&&!target?t('请输入不含凭据、查询参数和片段的 HTTP 或 HTTPS 地址。','Enter an HTTP(S) base URL without credentials, query or fragment.'):'';
       async function discover(){
         if(error||c.clearKey||actions.blocked||!target)return;
-        work(true);fail('');try{const data=await request('models',post({id:c.id,url:c.url,configRevision:revision,useSavedKey:reuse,...c.apiKey?{apiKey:c.apiKey.trim()}:{}}));if(data.models.length)setCatalog({...makePicker(data.models.map(id=>({id}))),url:c.url});else fail(t('提供商没有返回模型。可手动添加。','The provider listed no models. Add them by hand.'));}catch(e){fail(e.message);}finally{work(false);}
+        work(true);fail('');try{
+          const data=await request('models',post({id:c.id,url:c.url,protocol,auth,configRevision:revision,useSavedKey:reuse,...c.apiKey?{apiKey:c.apiKey.trim()}:{}}));
+          const candidates=data.models.map(id=>({id}));
+          if(candidates.length)setCatalog({...makePicker(candidates),url:c.url,protocol,auth,revision});
+          else fail(t('提供商没有返回模型。可手动添加。','The provider listed no models. Add them by hand.'));
+        }catch(e){fail(e.message);}finally{work(false);}
       }
       function addModel() {
-        const row = newModel({id:''});
+        const row = newModel('',protocol);
+        prefillRows.add(row);
         autofocusRows.add(row);
         editor.toggle(rowKey(row));
         update({models:[...c.models,row]});
       }
       function editModel(row, patch) {
-        const next = {...row,...patch};
-        rowKeys.set(next,rowKey(row));
+        const next = editMediaModel(row,patch,protocol);
         update({models:c.models.map(model=>model===row?next:model)});
       }
-      const proposed=catalog?pickerState(catalog,c.models,newModel):null;
+      const media={c,protocol,presets,connections,savePresets,dialog,openDialog,update};
+      const proposed=catalog?pickerState(catalog,c.models,({id})=>newModel(id,protocol,chosenPreset(media,catalog.preset))):null;
       const fold=(label,open,change)=>h('button',{type:'button',className:ms('foldToggle'),'aria-expanded':open,onClick:()=>change(!open)},label,h(open?ui.IconChevronDownOutlineRegular:ui.IconChevronRightOutlineRegular,{size:14}));
       function submit(event){
         if(error)return focusInvalid(event,editor);
@@ -654,24 +1095,35 @@ function createImagenModelSelect({ R, ui, createPortal, t: text, glyph }) {
         return actions.submit();
       }
       return h('li',{className:'imn-card','data-open':editing||undefined},providerHeader({name:original?.name||c.name||t('新连接','New connection'),custom:true,credential:c.hasKey,pendingApproval:c.keyNeedsApproval,editing,toggle,remove,notice}),
-        editing&&h('div',{className:'imn-editor','data-footer-note':!!(actions.note||hint)||undefined},
+        editing&&h('div',{className:'imn-editor','data-footer-note':!!(actions.note||hint||actions.dirty)||undefined},
           keyInput,
           c.clearKey&&h('p',{className:ms('notice')},t('保存以清除已保存的 API 密钥。','Apply to clear the saved API key.')),
           h('section',{className:ms('modelCatalog')},h('div',{className:ms('modelListHead')},fold(t('模型','Models'),modelsOpen,setModelsOpen),
             button(busy?t('正在获取…','Asking the provider…'):t('获取可用模型','Fetch available models'),discover,!!(busy||!target||error||c.clearKey||actions.blocked),ms('linkButton'))),
-            catalog?.url===c.url&&discoveryDialog(catalog,setCatalog,proposed,false,()=>{update({models:proposed.rows});setCatalog(null);setModelsOpen(true);}),
+            catalog&&catalog.url===c.url&&catalog.protocol===protocol&&catalog.auth===auth&&catalog.revision===revision&&discoveryDialog(catalog,setCatalog,proposed,false,()=>{update({models:proposed.rows});setCatalog(null);setModelsOpen(true);},
+              presetSelect(media,t('新增模型的预设','Preset for new models'),catalog.preset,preset=>setCatalog({...catalog,preset}),t('按型号和默认协议预填','Use model ID and default protocol'))),
             err&&h('p',{role:'alert',className:ms('error')},err),
             modelsOpen&&h(R.Fragment,null,
-              c.models.length?h('div',{className:ms('modelList')},...c.models.map(m=>modelRow(m,p=>editModel(m,p),()=>update({models:c.models.filter(row=>row!==m)}),true,c.models,models=>update({models}),editor))):h('p',{className:ms('modelEmpty')},t('尚未添加模型。','No models added.')),
-              h('button',{type:'button',className:ms('addModelButton'),onClick:addModel},t('添加模型','Add model'),h(ui.IconPlusOutlineRegular,{size:14})))),
+              c.models.length?h('div',{className:ms('modelList')},...c.models.map(m=>modelRow(m,p=>editModel(m,p),()=>update({models:c.models.filter(row=>row!==m)}),true,c.models,models=>update({models}),editor,media))):h('p',{className:ms('modelEmpty')},t('尚未添加模型。','No models added.')),
+              h('div',{className:ms('modelListHead')},
+                h('button',{type:'button',className:ms('addModelButton'),onClick:addModel},t('添加模型','Add model'),h(ui.IconPlusOutlineRegular,{size:14})),
+                h('div',{className:'imn-inline'},
+                  c.models.length>0&&button(t('批量应用预设','Apply preset to models'),()=>openDialog({kind:'batch',selected:[]}),false,ms('linkButton')),
+                  button(t('管理预设','Manage presets'),()=>openDialog({kind:'manage',json:''}),false,ms('linkButton')))),
+              dialog&&presetDialog(media))),
           h('section',{className:ms('modelCatalog')},h('div',{className:ms('modelListHead')},fold(t('高级设置','Advanced settings'),advanced,setAdvanced)),
             advanced&&h(R.Fragment,null,field(t('提供商显示名称','Provider display name'),c.name,name=>update({name})),
               field(t('API 基础地址（按服务商要求填写 /v1）','API base URL (include /v1 if required)'),c.url,url=>update({url}),{placeholder:'https://api.example.com/v1','aria-invalid':!!urlError}),
-              urlError&&h('p',{className:ms('error')},urlError))),
+              urlError&&h('p',{className:ms('error')},urlError),
+              h('div',{className:ms('mediaGrid')},
+                mediaSelect(t('默认协议','Default protocol'),protocol,protocolOptions,protocol=>update({protocol})),
+                mediaSelect(t('鉴权方式','Authentication'),auth,authOptions,auth=>update({auth}))),
+              h('p',{className:ms('modelHint')},t('此连接的所有模型共用一种鉴权方式。除非服务商要求使用 x-goog-api-key，否则保留 Bearer。','All models on this connection share one authentication method. Keep Bearer unless your provider requires x-goog-api-key.')))),
           editorFooter({...actions,submit,hint})));
     }
     function Settings(){
       const [editing,setEditing]=R.useState('');
+      const [switchTo,confirmSwitch]=R.useState(null);
       const [creating,setCreating]=R.useState(false),[deleting,setDeleting]=R.useState(null),[savedId,announce]=R.useState('');
       const [saving,setSaving]=R.useState(false);
       const editor=useRowEditor();
@@ -725,14 +1177,19 @@ function createImagenModelSelect({ R, ui, createPortal, t: text, glyph }) {
       const flows=editing==='@workflows';
       const active=cfg.connections.find(c=>c.id===editing);
       const invalidRow = (flows?cfg.workflows:active?.models??[]).find(row=>{
+        if(!flows)return modelIdError(row,active.models)||profileError(row);
         const levels = levelsOf(row);
-        return !levels.length || levels.some((_,i)=>levelError(levels,i)) || (!flows && modelIdError(row,active.models));
+        return !levels.length || levels.some((_,i)=>levelError(levels,i));
       });
       const folderChanged=folder.trim()!==(cfg.workflowFolder||'');
       const blocked=!!conflict||(flows&&folderChanged&&cfg.workflows.some(w=>w.path));
       const numericRow = row => row.resolutions ? {...row,resolutions:row.resolutions.map(Number)} : row;
       function open(id=''){
-        setDraft(null);discoveries(null);setCreating(false);setEditing(id);notify('');announce('');setDeleting(null);
+        setDraft(null);discoveries(null);setCreating(false);setEditing(id);notify('');announce('');setDeleting(null);confirmSwitch(null);
+      }
+      function switchEditor(id){
+        if(draft)return confirmSwitch(id);
+        return id?open(id):addConnection();
       }
       async function save(remove=false){
         const state=sync.current;
@@ -744,10 +1201,11 @@ function createImagenModelSelect({ R, ui, createPortal, t: text, glyph }) {
         try{
           // Deletion commits against the saved snapshot, never against an open draft.
           const clean={...latest};
+          if(!remove&&cfg.mediaPresets)clean.mediaPresets=cfg.mediaPresets;
           if(!remove&&flows){clean.workflowFolder=folder.trim();clean.workflows=cfg.workflows.map(numericRow);}
           const rows=remove?latest.connections.filter(row=>row.id!==deleting.id):cfg.connections;
           clean.connections=rows.map(({hasKey,keyPreview,keyWritable,keyNeedsApproval,apiKey,clearKey,...c})=>({
-            ...c,models:c.models.map(row=>({...numericRow(row),id:row.id.trim()})),
+            ...c,models:c.models.map(row=>({...serializeModel(row),id:row.id.trim()})),
             ...(!remove&&c.id===editing&&(apiKey?{apiKey:apiKey.trim()}:clearKey?{clearKey:true}:keyNeedsApproval?{useSavedKey:true}:{}))
           }));
           const saved=await request('config',post(clean));
@@ -766,35 +1224,39 @@ function createImagenModelSelect({ R, ui, createPortal, t: text, glyph }) {
       function addConnection(){
         const id=crypto.randomUUID();
         open(id);setCreating(true);
-        setDraft({...latest,connections:[...latest.connections,{id,name:'',url:'',models:[]}]});
+        setDraft({...latest,connections:[...latest.connections,{id,name:'',url:'',protocol:'openai',auth:'bearer',models:[]}]});
       }
-      const actions={saving,creating,blocked,cancel:()=>open(),invalid:invalidRow,submit:()=>save(),
+      const actions={saving,creating,blocked,dirty:!!draft,cancel:()=>open(),invalid:invalidRow,submit:()=>save(),
         note:conflict?t('配置已更新，请在页首处理草稿。','Settings changed. Review your draft at the top of the page.'):deleting?'':msg};
       const savedNotice=(id,name)=>savedId===id?t(`已保存 ${name}。`,`Saved ${name}.`):'';
       const closeDelete=()=>{if(!saving){setDeleting(null);notify('');}};
       const staleDelete=deleting&&deleting.revision!==latest.configRevision;
       return h('section',{className:'imn imn-settings'},sheet(),h('fieldset',{disabled:busy||saving},
         h('h3',null,t('模型','Models')),
-        h('p',{className:'imn-intro'},t('管理生图模型和 ComfyUI 工作流，以及各自支持的分辨率。','Manage image models, ComfyUI workflows and their supported resolutions.')),
+        h('p',{className:'imn-intro'},t('管理图片和视频模型的能力与默认值，以及 ComfyUI 工作流。','Manage image and video models, their capabilities and defaults, and ComfyUI workflows.')),
         conflict&&h('div',{className:'imn-inline',role:'alert'},
           h('span',null,t('配置已在别处更新。当前保留了你的草稿，请先复制需要保留的内容。','Settings changed elsewhere. Copy any edits you want to keep before reloading.')),
           button(t('放弃草稿并重新加载','Discard draft and reload'),()=>open())),
         h('ul',{className:'imn-providers'},
           ...cfg.connections.map(c=>{
             const original=latest.connections.find(row=>row.id===c.id),editingRow=editing===c.id;
-            return h(Connection,{key:c.id+':'+editingRow,c,original,revision:cfg.configRevision,editing:editingRow,actions,
-              notice:savedNotice(c.id,c.name||c.id),toggle:()=>open(c.id),update:p=>patch('connections',c.id,p),
+            return h(Connection,{key:c.id+':'+editingRow,c,original,revision:cfg.configRevision,editing:editingRow,actions,connections:cfg.connections,presets:cfg.mediaPresets,savePresets:value=>update('mediaPresets',value),
+              notice:savedNotice(c.id,c.name||c.id),toggle:()=>switchEditor(c.id),update:p=>patch('connections',c.id,p),
               remove:original&&!conflict&&(!draft||editingRow)?()=>{notify('');setDeleting({id:c.id,name:original.name||c.id,revision:cfg.configRevision});}:undefined});
           }),
-          h('li',{className:'imn-card','data-open':flows||undefined},providerHeader({name:'ComfyUI',editing:flows,toggle:()=>open('@workflows'),notice:savedNotice('@workflows','ComfyUI')}),
-            flows&&h('div',{className:'imn-editor','data-footer-note':!!actions.note||undefined},field(t('ComfyUI 安装目录或工作流目录','ComfyUI installation or workflow folder'),folder,value=>update('folderInput',value)),
+          h('li',{className:'imn-card','data-open':flows||undefined},providerHeader({name:'ComfyUI',editing:flows,toggle:()=>switchEditor('@workflows'),notice:savedNotice('@workflows','ComfyUI')}),
+            flows&&h('div',{className:'imn-editor','data-footer-note':!!(actions.note||actions.dirty)||undefined},field(t('ComfyUI 安装目录或工作流目录','ComfyUI installation or workflow folder'),folder,value=>update('folderInput',value)),
               folderChanged&&cfg.workflows.some(w=>w.path)&&h('small',null,t('获取新目录将替换原目录的工作流选择。','Fetching a new folder replaces workflow selections from the previous folder.')),
               h('section',{className:ms('modelCatalog')},h('div',{className:ms('modelListHead')},h('span',{className:ms('modelCatalogTitle')},t('工作流','Workflows')),button(t('获取工作流','Fetch workflows'),discover,busy||!folder.trim(),ms('linkButton'))),
                 catalog?.revision===cfg.configRevision&&discoveryDialog(catalog,discoveries,flowDraft,true,acceptFlow),
                 h('div',{className:ms('modelList')},...cfg.workflows.map(w=>modelRow(w,p=>patch('workflows',w.id,p),()=>drop('workflows',w.id),false,cfg.workflows,rows=>update('workflows',rows),editor)))),
               editorFooter({...actions,submit:event=>invalidRow?focusInvalid(event,editor,invalidRow.id):save()})))),
-        !creating&&button(t('添加提供商','Add provider'),addConnection,false,'imn-add-provider'),
+        !creating&&button(t('添加提供商','Add provider'),()=>switchEditor(''),false,'imn-add-provider'),
         !editing&&!deleting&&msg&&h('p',{role:'alert',className:ms('error')},msg)),
+        switchTo!==null&&h(ui.Modal,{open:true,onClose:()=>confirmSwitch(null),closeLabel:t('关闭','Close'),title:t('放弃未保存的修改？','Discard unsaved changes?'),
+          description:t('切换后，当前修改和预设草稿都会丢失。若要保留，请返回并保存。','Switching discards this draft, including preset changes. Return and save first to keep it.'),
+          footer:h(R.Fragment,null,h(ui.Button,{variant:'outline',onClick:()=>confirmSwitch(null)},t('继续编辑','Keep editing')),
+            h(ui.Button,{onClick:()=>switchTo?open(switchTo):addConnection()},t('放弃并切换','Discard and switch')))}),
         deleting&&h(ui.Modal,{open:true,onClose:closeDelete,closeLabel:t('关闭','Close'),title:t(`删除 ${deleting.name}？`,`Delete ${deleting.name}?`),
           description:t(`删除 ${deleting.name} 会移除其配置和存储的 API 密钥。`,`Deleting ${deleting.name} removes its configuration and stored API key.`),
           footer:h(R.Fragment,null,h(ui.Button,{variant:'outline',disabled:saving,onClick:closeDelete},t('取消','Cancel')),
@@ -845,13 +1307,31 @@ function createImagenToolViews({R, t, glyph, base, request, post, query, sheet})
       const key = refId(ref);
       return key && url('image',sessionId,id,key);
     }
-    if (animations.length || record.images_are === 'first_frames') return animations.flatMap((animation,i) => {
+    const assets = animations.flatMap((animation,i) => {
       const file = animation?.file;
       const key = refId(file), name = string(file?.name);
       if (!key || !name) return [];
       const ref = reference(refs[i]);
       return [{key, type:'gif', name, poster:poster(ref), src:url('animation',sessionId,id,key), ref, durationMs:animation.durationMs, frameCount:animation.frameCount}];
     });
+    for (const item of array(record.media)) {
+      const file = item?.file, key = refId(file), name = string(file?.name), type = item?.kind;
+      if (!key || !name || !['image','svg','layer','video','gif'].includes(type)) continue;
+      const ref = reference(item.preview), cover = poster(ref);
+      const original = url('media',sessionId,id,key);
+      const download = original + '&download=1';
+      const src = type === 'video' || type === 'gif' ? original : cover;
+      const asset = {key,type,name,ref,poster:cover,src,download,width:item.width,height:item.height,
+        durationMs:item.durationMs,frameCount:item.frameCount};
+      if (type === 'layer') {
+        const previous = assets.at(-1);
+        const layer = {name,download};
+        if (previous?.layers && !cover) { previous.layers.push(layer); continue; }
+        asset.layers = [layer];
+      }
+      assets.push(asset);
+    }
+    if (assets.length || record.images_are === 'first_frames') return assets;
     return refs.flatMap((item,i) => {
       const key = refId(item);
       if (!key) return [];
@@ -956,7 +1436,9 @@ function createImagenToolViews({R, t, glyph, base, request, post, query, sheet})
       default: return '';
     }
   }
-  function countLabel(count,gif) {
+  function countLabel(count,gif,video,layers) {
+    if (video) return t(`${count} 个视频`,`${count} video${count===1?'':'s'}`);
+    if (layers) return t(`${count} 个图层`,`${count} layer${count===1?'':'s'}`);
     return gif ? t(`${count} 个 GIF`,`${count} GIF${count===1?'':'s'}`) : t(`${count} 张`,`${count} image${count===1?'':'s'}`);
   }
 
@@ -1072,20 +1554,26 @@ function createImagenToolViews({R, t, glyph, base, request, post, query, sheet})
       if (!node.open) node.showModal();
       return ()=>{if (node.open) node.close();if (returnTo?.isConnected) returnTo.focus({preventScroll:true});};
     },[returnTo]);
-    const title = item.type === 'frame' ? t(`抽样帧 · ${item.timeMs} 毫秒`,`Sampled frame · ${frameTime(item.timeMs)}`) : item.name;
-    const download = item.type === 'gif' ? t('下载 GIF','Download GIF') : t('下载图片','Download image');
+    const video = item.type === 'video';
+    const title = item.type === 'frame' ? t(`抽样帧 · ${item.timeMs} 毫秒`,`Sampled frame · ${frameTime(item.timeMs)}`)
+      : item.layers ? t('合成预览','Composite preview') : item.name;
+    const download = item.type === 'gif' ? t('下载 GIF','Download GIF') : video ? t('下载视频','Download video')
+      : item.type === 'svg' ? t('下载 SVG','Download SVG') : item.download ? t('下载原图','Download original') : t('下载图片','Download image');
     function handleKey(event) {
-      if (items.length < 2 || !['ArrowLeft','ArrowRight'].includes(event.key) || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.target?.tagName === 'VIDEO' || items.length < 2 || !['ArrowLeft','ArrowRight'].includes(event.key) || event.altKey || event.ctrlKey || event.metaKey) return;
       event.stopPropagation();event.preventDefault();move(event.key === 'ArrowLeft' ? -1 : 1);
     }
-    return h('dialog',{ref:dialog,className:'imn-tool-viewer','data-gallery':items.length>1||undefined,'aria-labelledby':titleId,onKeyDown:handleKey,
+    return h('dialog',{ref:dialog,className:'imn-tool-viewer','data-gallery':items.length>1||undefined,'data-video':video||undefined,'aria-labelledby':titleId,onKeyDown:handleKey,
       onCancel:e=>{e.preventDefault();close();},onClick:e=>{if (e.target === e.currentTarget) close();}},
       h('div',{className:'imn-tool-viewerInner'},
         h('div',{className:'imn-tool-viewerTop'},h('h2',{id:titleId,title},title),
-          item.type !== 'frame' && h('a',{className:'imn-tool-action',href:item.src,download:item.name,'aria-label':`${download}: ${item.name}`},icon('download',14),download),
+          item.type !== 'frame' && !item.layers && h('a',{className:'imn-tool-action',href:item.download || item.src,download:item.name,'aria-label':`${download}: ${item.name}`},icon('download',14),download),
           h('button',{className:'imn-tool-viewerButton',type:'button',autoFocus:true,onClick:close,'aria-label':t('关闭预览','Close preview')},icon('close'))),
-        h('div',{className:'imn-tool-stage'},failed === item.src ? h('p',{role:'status'},t('无法打开预览。','Preview unavailable.'))
+        h('div',{className:'imn-tool-stage'},!item.src || failed === item.src ? h('p',{role:'status'},t('无法打开预览。','Preview unavailable.'))
+          : video ? h('video',{key:item.src,src:item.src,poster:item.poster,controls:true,playsInline:true,preload:'metadata','aria-label':title,onError:()=>setFailed(item.src)})
           : h('img',{key:item.src,src:item.src,alt:title,decoding:'async',onError:()=>setFailed(item.src)})),
+        item.layers && h('div',{className:'imn-tool-layers','aria-label':t('下载各图层','Download layers')},
+          ...item.layers.map(({name,download},i)=>h('a',{key:i,className:'imn-tool-action',title:name,href:download,download:name},icon('download',14),t(`图层 ${i+1}`,`Layer ${i+1}`)))),
         items.length > 1 && h('div',{className:'imn-tool-viewerNav'},
           h('button',{className:'imn-tool-viewerButton',type:'button',onClick:()=>move(-1),'aria-label':t('上一张','Previous image')},icon('left')),
           h('span',{role:'status'},`${index+1} / ${items.length}`),
@@ -1094,7 +1582,7 @@ function createImagenToolViews({R, t, glyph, base, request, post, query, sheet})
 
   function dimensions(ref) {return ref?.width > 0 && ref?.height > 0 ? `${ref.width} × ${ref.height}` : null;}
   function meta(item) {
-    return [dimensions(item.ref), Number.isFinite(item.durationMs) ? t(`${item.durationMs/1000} 秒`,`${item.durationMs/1000} s`) : null,
+    return [dimensions(item) || dimensions(item.ref), Number.isFinite(item.durationMs) ? t(`${item.durationMs/1000} 秒`,`${item.durationMs/1000} s`) : null,
       Number.isFinite(item.frameCount) ? t(`${item.frameCount} 帧`,`${item.frameCount} frames`) : null].filter(Boolean).join(' · ');
   }
 
@@ -1120,14 +1608,18 @@ function createImagenToolViews({R, t, glyph, base, request, post, query, sheet})
     const state = useTask(generation ? route : null,record,sessionId,id);
     const {task} = state;
     const status = task.status;
-    const assets = generation && route && status === 'completed' ? media(task,images,sessionId,id) : [];
     const frames = !foreign && action === 'frames' ? frameRecords(record,images) : [];
-    const gif = array(task.animations).length > 0 || task.images_are === 'first_frames' || (task.output_type ?? record.output_type ?? block?.args?.text('type')) === 'gif';
+    const outputs = array(task.media).filter(item=>refId(item?.file));
+    const format = outputs[0]?.kind ?? task.output_type ?? record.output_type ?? block?.args?.text('type');
+    const video = format === 'video';
+    const gif = !video && (array(task.animations).length > 0 || task.images_are === 'first_frames' || format === 'gif');
     const key = route ? anchorKey(sessionId,id) : null;
     const locate = useAnchor(action === 'get' && status === 'completed' && !block?.isError ? key : null);
+    const showResult = generation || (action === 'get' && !locate && outputs.length);
+    const assets = showResult && route && status === 'completed' ? media(task,images,sessionId,id) : [];
     const hasAssets = assets.length > 0 && !block?.isError;
     R.useEffect(()=>{
-      if (!key || !hasAssets) return;
+      if (!generation || !key || !hasAssets) return;
       const reveal = () => {
         setFolded(false);
         rowRef.current?.scrollIntoView({block:'nearest'});
@@ -1135,7 +1627,7 @@ function createImagenToolViews({R, t, glyph, base, request, post, query, sheet})
       };
       anchors.set(key,reveal);changed(key);
       return ()=>{if (anchors.get(key) === reveal) {anchors.delete(key);changed(key);}};
-    },[key,hasAssets]);
+    },[key,hasAssets,generation]);
 
     const why = foreign ? t('任务属于另一个会话。','Task belongs to another session.') : string(task.error) || failure || state.issue?.message;
     const failed = foreign || status === 'failed' || !!block?.isError || !!state.issue;
@@ -1143,15 +1635,16 @@ function createImagenToolViews({R, t, glyph, base, request, post, query, sheet})
     const warning = !failed && status === 'completed' && ['generate','get'].includes(action) ? warningText(task.warning) : '';
     const hasDetails = failed && !!why || goodFrames || (!!warning && !hasAssets);
     const expandAssets = hasAssets && !folded;
-    const heading = action === 'generate' ? (gif ? t('生成 GIF','Generate GIF') : t('生成图片','Generate images'))
-      : action === 'frames' ? t('抽取 GIF 帧','Sample GIF frames') : action === 'cancel' ? t('取消任务','Cancel task') : t('查询任务','Check task');
-    const leading = {generate:'image',frames:'film',cancel:'stop',get:'list'}[action];
-    const count = array(gif ? task.animations : task.images).filter(item=>gif ? refId(item?.file) : refId(item)).length;
+    const heading = action === 'generate' ? (video ? t('生成视频','Generate video') : gif ? t('生成 GIF','Generate GIF') : t('生成图片','Generate images'))
+      : action === 'frames' ? t('抽取画面','Sample frames') : action === 'cancel' ? t('取消任务','Cancel task') : t('查询任务','Check task');
+    const leading = {generate:video?'film':'image',frames:'film',cancel:'stop',get:'list'}[action];
+    const count = outputs.length + array(task.animations).filter(item=>refId(item?.file)).length || array(task.images).filter(refId).length;
     let caption = foreign ? why : failed ? (state.issue ? state.issue.cancel ? t('取消请求失败','Cancellation request failed') : t('无法读取任务状态','Could not check task status')
       : action === 'get' && block?.isError ? t('查询失败','Task check failed') : action === 'cancel' && block?.isError ? t('取消请求失败','Cancellation request failed') : statusText('failed',action))
       : goodFrames ? t(`已抽取 ${frames.length} 帧`,`Sampled ${frames.length} frame${frames.length===1?'':'s'}`) : statusText(status,action);
     if (warning) caption = t('部分成功','Partial success');
-    if (!failed && status === 'completed' && count && ['generate','get'].includes(action)) caption += ` · ${countLabel(count,gif)}`;
+    if (status==='cancelled' && task.error?.includes('Local wait cancelled')) caption=t('已停止等待，服务商仍可能计费','Stopped waiting. Provider charges may still apply.');
+    if (!failed && status === 'completed' && count && ['generate','get'].includes(action)) caption += ` · ${countLabel(count,gif,video,format==='layer')}`;
     if (!caption) caption = phase === 'preparing' ? t('准备中','Preparing') : phase === 'result' ? '' : generation ? t('生成中','Generating') : t('处理中','Working');
     const cancelable = generation && route && !foreign && ['queued','running'].includes(status) && (!state.issue || state.issue.cancel);
     const cancelLabel = state.pending ? t('正在请求取消…','Requesting cancellation…') : t('请求取消','Request cancellation');
@@ -1173,10 +1666,14 @@ function createImagenToolViews({R, t, glyph, base, request, post, query, sheet})
           : cancelable ? h('button',{type:'button',className:'imn-tool-action',onClick:state.cancel,disabled:state.pending},cancelLabel) : null}),
       expandable && h('div',{id:bodyId,className:'imn-tool-body',hidden:!expanded},
         expandAssets && h('ul',{className:'imn-tool-assets'},...assets.map((item,i)=>h('li',{key:`${item.key}:${i}`,className:'imn-tool-asset'},
-          h(Tile,{src:item.poster,animation:item.type==='gif'?item.src:undefined,suspendMotion:!!viewer,gif:item.type==='gif',metadata:meta(item),fallback:item.type==='gif'?'film':'image-off',label:item.type==='gif'?t(`打开 GIF 预览：${item.name}`,`Open GIF preview: ${item.name}`):t(`查看图片：${item.name}`,`View image: ${item.name}`),index:assets.length > 1 ? i+1 : undefined,open:e=>openAsset(e,i)})))),
+          h(Tile,{src:item.poster,animation:item.type==='gif'?item.src:undefined,suspendMotion:!!viewer,gif:item.type==='gif'||item.type==='video',metadata:meta(item),fallback:['gif','video'].includes(item.type)?'film':'image-off',
+            label:item.type==='gif'?t(`打开 GIF 预览：${item.name}`,`Open GIF preview: ${item.name}`)
+              :item.type==='video'?t(`打开视频：${item.name}`,`Open video: ${item.name}`)
+              :item.layers?t('查看合成预览并下载图层','View composite and download layers')
+              :t(`查看图片：${item.name}`,`View image: ${item.name}`),index:assets.length > 1 ? i+1 : undefined,open:e=>openAsset(e,i)})))),
         expanded && warning && h('p',{className:'imn-tool-warning'},warning),
         detailsOpen && failed && why && h('p',{className:'imn-tool-error'},why),
-        detailsOpen && goodFrames && h('ul',{className:'imn-tool-frames','aria-label':t('按时间排列的 GIF 抽样帧','GIF samples in time order')},...frames.map((item,index)=>h('li',{key:item.key},h(FrameTile,{item,index,loadImage,open:openFrame}))))),
+        detailsOpen && goodFrames && h('ul',{className:'imn-tool-frames','aria-label':t('按时间排列的抽样帧','Samples in time order')},...frames.map((item,index)=>h('li',{key:item.key},h(FrameTile,{item,index,loadImage,open:openFrame}))))),
       viewer && h(Viewer,{items:viewer,index:preview.index,returnTo:preview.returnTo,close,move:delta=>setPreview(p=>({...p,index:(p.index+delta+viewer.length)%viewer.length}))}));
   }
 

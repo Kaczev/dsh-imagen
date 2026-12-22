@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import Schema from '@deepseek-ai/schemastery';
 import { credentialKey } from '@deepseek-ai/dsh-credentials';
 import { endpoint, listModels } from '../providers/generate.mjs';
+import { normalizeProfile, resolveProfile } from '../providers/capabilities.mjs';
 
 import { workflowId, validPath } from './workflows.mjs';
 export const CUSTOM_WORKFLOW = 'comfy:@custom';
@@ -57,15 +58,20 @@ function presets({resolutions = [1024]}) {
   return [...resolutions];
 }
 
+const protocols = ['openai','gemini','grok-image','grok-video'];
+const authModes = ['bearer','google'];
+const profileSchema = {protocol:Schema.union(protocols),capabilities:Schema.object({}).loose(),defaults:Schema.object({}).loose()};
+const pixelOrTier = Schema.union([Schema.number(), Schema.string()]);
 export const Config = Schema.object({
+  mediaPresets: Schema.array(Schema.object({name:Schema.string(), ...profileSchema})),
   connections: Schema.array(Schema.object({
     id: Schema.string().pattern(/^[a-z0-9][a-z0-9-]{0,63}$/),
-    name: Schema.string(), url: Schema.string(),
+    name: Schema.string(), url: Schema.string(), protocol:Schema.union(protocols), auth:Schema.union(authModes),
     models: Schema.array(Schema.object({
-      id: Schema.string(), name: Schema.string(),
-      resolutions: presetSchema.default([1024]), ratios: Schema.array(Schema.string()),
+      id: Schema.string(), name: Schema.string(), ...profileSchema, showResolution:Schema.boolean(),
+      resolutions: Schema.array(pixelOrTier).default([1024]), ratios: Schema.array(Schema.string()),
       supportsImages: Schema.boolean().default(false), resolutionEnabled: Schema.boolean().default(true),
-      outputTypes: Schema.array(Schema.union(outputTypes)).default(['image']),
+      outputTypes: Schema.array(Schema.union([...outputTypes,'svg','video'])).default(['image']),
     })),
   })).default([]),
   workflowFolder: Schema.string().default(''),
@@ -76,22 +82,38 @@ export const Config = Schema.object({
     path: Schema.string(), resolutions: presetSchema.default([1024]),
     graph: Schema.object({}).loose(), bindings: Schema.object({}).loose(),
   })).default([]),
-  lastSelection: Schema.object({ id: Schema.string(), resolution: Schema.number() }),
+  lastSelection: Schema.object({ id: Schema.string(), resolution: pixelOrTier }),
   kreaEnabled: Schema.boolean().default(false),
   background: Schema.boolean().default(false),
 }).volatile();
 
 export function validateConfig(input) {
   if (!input || typeof input !== 'object') throw Error('Expected an Imagen configuration object.');
+  const names = new Set();
+  const mediaPresets = (input.mediaPresets ?? []).map(row=>{
+    const name=typeof row.name==='string' && row.name.trim();
+    if (!name || names.has(name)) throw Error('Each media preset needs a unique name.');
+    names.add(name);
+    return {name,...normalizeProfile(row)};
+  });
   const connections = (input.connections || []).map((item) => {
     if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(item.id || '') || typeof item.name !== 'string') throw Error('Each API connection needs a valid id and name.');
     const url = endpoint(item.url);
+    if (item.protocol && !protocols.includes(item.protocol) || item.auth && !authModes.includes(item.auth)) throw Error('Unknown protocol or authentication mode.');
     const modelIds = new Set();
     const models = (item.models || []).map(model => {
       const id = typeof model.id === 'string' ? model.id.trim() : '';
       if (!id) throw Error('Every model needs an id.');
       if (modelIds.has(id)) throw Error(`Duplicate model id: ${id}`);
       modelIds.add(id);
+      const name = String(model.name ?? '').trim();
+      if (model.protocol || model.capabilities?.outputTypes) {
+        const profile = resolveProfile(model,item.protocol);
+        const c = profile.capabilities;
+        return {id,...(name && name!==id && {name}),...profile,
+          showResolution:model.showResolution??(c.resolutions?.length>1), resolutions:c.resolutions??[],ratios:c.ratios??[],
+          outputTypes:c.outputTypes,supportsImages:c.maxImages>0,resolutionEnabled:Boolean(c.resolutions?.length||c.customSize)};
+      }
       const resolutions = presets(model);
       const ratios = [...presetRatios];
       const outputs = model.outputTypes === undefined ? ['image'] : model.outputTypes;
@@ -99,10 +121,9 @@ export function validateConfig(input) {
         throw Error('Select at least one distinct output type (image or GIF).');
       }
       // Older Imagen versions materialized the ID as the default display name.
-      const name = String(model.name ?? '').trim();
       return { id, ...(name && name !== id && {name}), resolutions, ratios, outputTypes: outputTypes.filter(type => outputs.includes(type)), resolutionEnabled: model.resolutionEnabled !== false, supportsImages: model.supportsImages === true };
     });
-    return { id: item.id, name: item.name, url, models };
+    return { id: item.id, name: item.name, url, ...(item.protocol && {protocol:item.protocol}),...(item.auth && {auth:item.auth}),models };
   });
   const workflows = (input.workflows || []).map(item => {
     if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(item.id || '') || typeof item.name !== 'string') throw Error('Each workflow needs a valid id and name.');
@@ -119,8 +140,8 @@ export function validateConfig(input) {
   if (new Set(connections.map(row => row.id)).size !== connections.length || new Set(workflows.map(row => row.id)).size !== workflows.length) throw Error('Duplicate Imagen configuration id.');
   const choice = input.lastSelection;
   const lastSelection = typeof choice?.id === 'string' && choice.id
-    ? { id: choice.id, ...(Number.isSafeInteger(choice.resolution) ? { resolution: choice.resolution } : {}) } : undefined;
-  return { ...(lastSelection && { lastSelection }), connections, workflows, workflowFolder:String(input.workflowFolder || '').trim(), kreaEnabled: input.kreaEnabled === true, background: input.background === true };
+    ? { id: choice.id, ...(Number.isSafeInteger(choice.resolution) || typeof choice.resolution==='string' ? { resolution: choice.resolution } : {}) } : undefined;
+  return { ...(lastSelection && { lastSelection }), ...(mediaPresets.length && {mediaPresets}), connections, workflows, workflowFolder:String(input.workflowFolder || '').trim(), kreaEnabled: input.kreaEnabled === true, background: input.background === true };
 }
 
 export function createConfiguration(ctx, initial, onChange = () => {}, onWorkflowActivated = () => {}) {
@@ -167,7 +188,8 @@ export function createConfiguration(ctx, initial, onChange = () => {}, onWorkflo
     const key = String(sessionId);
     const current = selections.get(key) ?? (lastSelection?.id === CUSTOM_WORKFLOW ? {} : lastSelection) ?? {};
     const options = [];
-    for (const connection of config.connections) for (const model of connection.models) options.push({ id: `api:${connection.id}:${model.id}`, name: model.name || model.id, providerName: connection.name, resolutionEnabled: model.resolutionEnabled !== false, kind: 'api', resolutions: model.resolutions, ratios: model.ratios, supportsImages: model.supportsImages, outputTypes: model.outputTypes });
+    for (const connection of config.connections) for (const model of connection.models) options.push({ id: `api:${connection.id}:${model.id}`, name: model.name || model.id, providerName: connection.name, resolutionEnabled: model.resolutionEnabled !== false, kind: 'api', resolutions: model.resolutions, ratios: model.ratios, supportsImages: model.supportsImages, outputTypes: model.outputTypes,
+      ...(model.protocol && {showResolution:model.showResolution,defaults:model.defaults,protocol:model.protocol}) });
     for (const workflow of config.workflows) options.push({ id: `comfy:${workflow.id}`, name: workflow.name, providerName: 'ComfyUI', kind:'comfy', ratios:[...presetRatios], ...workflowCapabilities(workflow) });
     const custom = config.workflowFolder || config.workflows.length || current.id === CUSTOM_WORKFLOW
       ? {id:CUSTOM_WORKFLOW, name:'Custom workflow', providerName:'ComfyUI', kind:'comfy', custom:true, resolutionEnabled:false, resolutions:[]}
@@ -175,8 +197,9 @@ export function createConfiguration(ctx, initial, onChange = () => {}, onWorkflo
     const active = current.id === CUSTOM_WORKFLOW ? custom : current.id ? options.find(option => option.id === current.id) : options[0];
     if (custom) options.push(custom);
     const id = active?.id ?? (current.id ? 'off' : '');
-    const resolution = active && !active.custom ? (active.resolutionEnabled && active.resolutions.includes(current.resolution) ? current.resolution : active.resolutions[0]) : '';
-    if (!selections.has(key) && id) selections.set(key, { id, resolution });
+    const explicit = active?.resolutionEnabled && active.showResolution!==false && active.resolutions.includes(current.resolution);
+    const resolution = !active || active.custom ? '' : explicit ? current.resolution : active.protocol ? active.defaults.resolution??'' : active.resolutions[0];
+    if (!selections.has(key) && id) selections.set(key, {id,...(explicit && {resolution})});
     return { id, resolution, options };
   }
   function commitSelection(sessionId, choice) {
@@ -218,9 +241,12 @@ export function createConfiguration(ctx, initial, onChange = () => {}, onWorkflo
     if (id !== 'off') {
       const active = selection(sessionId).options.find(option => option.id === id);
       if (!active) throw Error('Unknown Imagen model or workflow.');
-      if (!active.resolutionEnabled) resolution = active.resolutions[0];
-      if (!active.resolutions.includes(resolution)) throw Error('Unsupported resolution for this model or workflow.');
-      choice.resolution = resolution;
+      if (active.protocol && (!active.resolutionEnabled || active.showResolution===false || resolution==='' || resolution===undefined)) resolution = undefined;
+      else {
+        if (!active.resolutionEnabled) resolution = active.resolutions[0];
+        if (!active.resolutions.includes(resolution)) throw Error('Unsupported resolution for this model or workflow.');
+        choice.resolution = resolution;
+      }
     }
     const editor = ctx.get('configEditor');
     const entry = ctx.fiber.entry;
@@ -241,7 +267,8 @@ export function createConfiguration(ctx, initial, onChange = () => {}, onWorkflo
       const connection = config.connections.find(row => row.id === connectionId);
       const modelId = modelParts.join(':');
       const model = connection.models.find(row => row.id === modelId);
-      return { ...choice, url: connection.url, connectionId, background: config.background, modelId, resolution: state.resolution };
+      return { ...choice,...resolveProfile(model,connection.protocol), legacy:!model.protocol,auth:connection.auth||'bearer',
+        url: connection.url, connectionId, background: config.background, modelId, resolution: state.resolution||undefined };
     }
     const workflow = config.workflows.find(row => `comfy:${row.id}` === choice.id);
     return { ...workflow, ...choice, selectionRevision, workflowFolder:config.workflowFolder, url:workflow.url || COMFY_URL, background:config.background, resolution:state.resolution };
@@ -318,7 +345,7 @@ export function createConfiguration(ctx, initial, onChange = () => {}, onWorkflo
       }
     });
   }
-  async function discover(url, apiKeyValue, id, useSavedKey, revision) {
+  async function discover(url, apiKeyValue, id, useSavedKey, revision, protocol, auth) {
     const row = config.connections.find(item => item.id === id);
     const target = endpoint(url || row?.url);
     let key = typedKey(apiKeyValue);
@@ -329,7 +356,7 @@ export function createConfiguration(ctx, initial, onChange = () => {}, onWorkflo
       }
       key = saved?.key;
     }
-    return listModels(target, key);
+    return listModels(target, key, protocol||row?.protocol, auth||row?.auth);
   }
   function save(next) {
     return serialize(() => persistSettings(next));
@@ -383,5 +410,10 @@ export function createConfiguration(ctx, initial, onChange = () => {}, onWorkflo
     if (changed || next.configRevision !== configRevision) await onChange(config);
     return publicConfig();
   }
-  return {publicConfig, reload, getSelection, selection, setSelection, activateWorkflow, discover, save, workflowLibrary, mutateWorkflowLibrary, getApiKey:apiKey};
+  function connectionAuth(id,url) {
+    const row=config.connections.find(row=>row.id===id && row.url===url);
+    if (!row) throw Error('The original provider connection is no longer available.');
+    return row.auth || 'bearer';
+  }
+  return {publicConfig, reload, getSelection, selection, setSelection, activateWorkflow, discover, save, workflowLibrary, mutateWorkflowLibrary, getApiKey:apiKey,connectionAuth};
 }

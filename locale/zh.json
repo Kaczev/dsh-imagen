@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "Imagen 图像生成",
-    "description": "通过 OpenAI 兼容 API 或已配置的 ComfyUI 工作流生成和编辑图像。",
+    "title": "Imagen 图片与视频",
+    "description": "在会话中生成和编辑图片，制作 GIF、SVG 和视频。支持 OpenAI、Gemini、Grok 和 ComfyUI 工作流。",
     "detail": "docs/DETAIL.md"
   },
   "settings": { "title": "Imagen 设置" }

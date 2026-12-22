@@ -1,29 +1,35 @@
 ---
 name: imagen
-description: Load to generate or edit images, or to restore missing image tools.
+description: Load to generate or edit images, animated GIFs, SVGs or videos.
 ---
 
-# Image generation
+<!-- prompt --># Exact text
 
-<!-- prompt -->Quote required wording exactly, preserving spelling, capitalization and line breaks.
+<!-- prompt -->Quote on-image text verbatim, including capitalization and line breaks. Assign each text block to its location.
 
-<!-- prompt -->When the visual direction is open, choose concrete details that serve the image’s intended use.
+<!-- images --># References and layout
 
-<!-- images -->## Structure and references
+<!-- edit -->When combining references, identify them in input order. State what to take from each and which image controls the layout.
 
-<!-- edit -->For a targeted edit, specify what changes and what stays.
-<!-- images -->Reuse an existing image when it already establishes the required structure and viewpoint.
+<!-- images -->If an existing image already establishes the geometry and viewpoint, reuse it. Otherwise, when placement must be exact, sketch or composite the layout first. Use generation to refine the appearance.
 
-<!-- images -->When precise geometry, placement or overlap matters, make a rough preview by drawing or compositing the intended structure before generating. Inspect it when you can view images and show it to the user when it clarifies the design.
+<!-- images -->If objects overlap ambiguously, work from back to front. Check the base when you can see it, then draw the foreground directly over it, keeping scale and alignment fixed.
 
-<!-- images -->When overlapping layers could be confused, build from the underlying structure outward. Generate and check the base first, then draw each necessary overlay directly on the checked result before refining it. Only claim visual checks you could perform.
+<!-- edit -->If the geometry is wrong, correct the sketch or swap the reference before adding more prompt detail.
 
-<!-- images -->Keep the viewpoint, scale and alignment consistent across stages. Use the preview to establish structure and generation to refine appearance.
+<!-- local --># Local edits
 
-<!-- edit -->Refer to input images in order and assign each a specific role. Keep unrelated features from influencing the result.
+<!-- alpha -->Use transparent areas in a PNG mask to define the editable region.
+<!-- binary -->Use a binary mask on an opaque source: white edits, black preserves. Include shadows and reflections when removing an object.
+<!-- markup -->Use a separate markup layer to point out a target without drawing on the source.
 
-<!-- edit -->If the structure is wrong, correct the preview or reference choice rather than repeatedly extending the prompt.
+<!-- video --># Video references
 
-<!-- gif -->## Motion
+<!-- first -->To animate a still, pin it as the first frame.
+<!-- reference -->To reuse its subject in a new shot, supply it as a reference instead.
 
-<!-- gif -->Describe what moves, how it moves, and how the motion ends or loops.
+<!-- loop -->For a loop based on a still, pin the same image at both ends. Plan the motion to return to the starting pose and direction.
+
+<!-- motion --># Motion review
+
+<!-- motion -->When checking a loop, compare the last few frames with the first few. Matching endpoints can still hide a pause or a sudden reversal.

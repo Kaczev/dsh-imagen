@@ -7,6 +7,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {generate,prepareWorkflow} from '../providers/generate.mjs';
 import {recoverTask} from './tasks.mjs';
+import {profileFor} from '../providers/capabilities.mjs';
 
 // Use the actual SDK when installed. Isolate host callbacks in a source-only checkout.
 const standins = {
@@ -20,11 +21,11 @@ registerHooks({resolve(spec,ctx,next){try{return next(spec,ctx);}catch(e){if(!(s
 const {installTools}=await import('./tools.mjs');
 const {renderSkillContent}=await import('@deepseek-ai/dsh-skill');
 const {createWorkflowActions}=await import('./workflow-actions.mjs');
-const {createConfiguration, CUSTOM_WORKFLOW}=await import('./config.mjs');
+const {createConfiguration, validateConfig, CUSTOM_WORKFLOW}=await import('./config.mjs');
 const workflowSkill={name:'imagen-workflow',content:'workflow instructions',resourceBase:{kind:'directory',path:'/skills/imagen-workflow'}};
 const ref={attachmentId:'test',mediaType:'image/png',bytes:8,width:1,height:1};
 const skill={name:'imagen',content:'instructions',resourceBase:{kind:'directory',path:'/skills/imagen'}};
-function fixture({background=false,vision=true,waitMs=1000,workflowHasActiveTrigger,workflowActions,nodeLookup,definition=skill,attachments,provider,services={},session={}}={}) {
+function fixture({background=false,vision=true,waitMs=1000,workflowHasActiveTrigger,workflowActions,nodeLookup,definition=skill,attachments,provider,services={},session={},checkpoints}={}) {
   const definitions=new Map(),registeredSkills=new Map(),events=new Map(),calls=[],notices=[];
   const started=Promise.withResolvers();
   let complete,fail;
@@ -48,13 +49,106 @@ function fixture({background=false,vision=true,waitMs=1000,workflowHasActiveTrig
   let reminder;
   const llm={resolveModelInfo:async()=>({inputModalities:vision?['image']:['text']})};
   const ctx={attachments,bail:services.bail,systemPrompt:{context(value){reminder=value;return ()=>{reminder=undefined;};}},on(e,f){events.set(e,f);return ()=>events.delete(e);},agents:{get:id=>agents.get(id),list:()=>[...agents.values()]},get:key=>key==='llm'?llm:services[key]};
-  const api=installTools(ctx,{skills:{imagen:definition,workflow:workflowSkill},workflowActions,nodeLookup,workflowHasActiveTrigger,getSelection:id=>selections.get(id)?.id==='off'?undefined:selections.get(id),waitMs,generate:provider ?? ((selection,args,opts)=>new Promise((res,rej)=>{calls.push({selection,args,opts});complete=res;fail=rej;opts.signal.addEventListener('abort',()=>rej(Error('cancelled')));started.resolve();}))});
+  const api=installTools(ctx,{checkpoints,skills:{imagen:definition,workflow:workflowSkill},workflowActions,nodeLookup,workflowHasActiveTrigger,getSelection:id=>selections.get(id)?.id==='off'?undefined:selections.get(id),waitMs,generate:provider ?? ((selection,args,opts)=>new Promise((res,rej)=>{calls.push({selection,args,opts});complete=res;fail=rej;opts.signal.addEventListener('abort',()=>rej(Error('cancelled')));started.resolve();}))});
   function claim(){events.get('agent/inbox/claimed')({agent,message:{source:{kind:'user'}}});}
   function load(value, name='imagen'){events.get('tools/result')({name:'skill',arguments:{name},agent},{isError:false,value:value??{...registeredSkills.get(name)?.d,provider:'runtime'}});}
   function run(args={}){const c=new AbortController();return {c,p:definitions.get('imagen_generate').d.execute({prompt:'test',...args}, {agent,signal:c.signal})};}
   return {api,s,agent,agents,selections,agentContext,registeredSkills,events,calls,notices,claim,load,definitions,run,started:started.promise,reminder:()=>reminder?.text({agent}),finish:(result=[ref,ref])=>complete(result),fail:()=>fail(Error('provider failed'))};
 }
 const flush=()=>new Promise(res=>setImmediate(res));
+
+function configured(model) {
+  return createConfiguration({},validateConfig({connections:[{id:'one',name:'One',url:'https://one.invalid/v1',models:[model]}]})).getSelection('session');
+}
+const generationSkill={...skill,content:readFileSync(new URL('../skills/imagen/SKILL.md',import.meta.url),'utf8').split('---\n')[2]};
+
+test('custom video profile controls schema, reference resolution and the real wire request',async t=>{
+  const profile=profileFor('unknown','grok-video');
+  Object.assign(profile.capabilities,{maxDuration:30,audio:false});
+  profile.capabilities.resolutions.push('1440p');profile.capabilities.referenceResolutions.push('1440p');
+  const s=configured({id:'custom:video',...profile,showResolution:false,defaults:{resolution:'1440p',duration:30}});
+  const source={...ref,attachmentId:'sha256:'+'1'.repeat(64)};
+  const requests=[],saved=[];
+  t.mock.method(globalThis,'fetch',async(url,init)=>{
+    requests.push([url,init.body&&JSON.parse(init.body)]);
+    return Response.json(init.body?{request_id:'v1'}:{status:'failed'});
+  });
+  const checkpoints={resume:async()=>{},begin:async(sid,id)=>saved.push([sid,id]),submitted:async(id,v)=>saved.push([id,v]),finish:async id=>saved.push([id])};
+  const attachments={readImage:async image=>{assert.deepEqual(image,source);return {data:Buffer.from('test')};}};
+  const f=fixture({checkpoints,attachments,definition:generationSkill,vision:false,provider:(s,a,o)=>generate(s,a,o,attachments),
+    session:{deriveMessages:()=>[{role:'user',content:[{type:'image',attachment:source}]}]}});
+  t.after(()=>f.api.dispose());await f.api.ready;
+  f.selections.set('session',s);f.claim();
+  assert.equal(f.definitions.size,0);
+  const current=f.registeredSkills.get('imagen').d;
+  assert.match(current.content,/same image at both ends/);assert.doesNotMatch(current.content,/Motion review|Local edits/);
+  f.load();const p=f.definitions.get('imagen_generate').d.parameters, fields=p.properties??p;
+  for (const key of ['count','type','audio','voices','quality']) assert.equal(fields[key],undefined);
+  assert.equal(fields.resolution.default,'1440p');assert.equal(fields.duration.default,30);
+  const result=await f.run({first_frame:'11111111',last_frame:'11111111',keyframes:[{image:'11111111',timestamp_s:10}]}).p;
+  assert.equal(result.status,'failed');
+  const image={url:'data:image/png;base64,dGVzdA=='};
+  assert.deepEqual(requests,[['https://one.invalid/v1/videos/generations',{model:'custom:video',prompt:'test',duration:30,resolution:'1440p',image,last_frame:image,keyframes:[{image,timestamp_s:10}]}],['https://one.invalid/v1/videos/v1',undefined]]);
+  assert.deepEqual(saved,[['session',result.task_id],[result.task_id,'v1'],[result.task_id]]);
+});
+
+test('Grok image submission diagnostics reach both the tool reply and task lookup',async t=>{
+  const id='grok-imagine-image-2.0';
+  const f=fixture({provider:(s,a,o)=>generate(s,a,o,{})});
+  t.after(()=>f.api.dispose());await f.api.ready;
+  f.selections.set('session',configured({id,...profileFor(id)}));
+  const fetch=t.mock.method(globalThis,'fetch',async()=>Response.json({error:{type:'upstream_error',message:'Service temporarily unavailable'}},{status:502}));
+  f.claim();f.load();
+  const result=await f.run().p;
+  assert.equal(result.status,'failed');
+  assert.match(result.error,/HTTP 502.*upstream_error: Service temporarily unavailable.*submission status unknown/);
+  assert.equal(f.api.getTask('session',result.task_id).error,result.error);
+  assert.equal(fetch.mock.callCount(),1);
+});
+
+test('image profile defaults, hidden picker overrides and recovered original all agree',async t=>{
+  const profile=profileFor('gpt-image-2.6-flare');
+  const s=configured({id:'custom:art',...profile,showResolution:false,defaults:{resolution:1024,quality:'low',complexity:'medium'}});
+  const png=readFileSync(new URL('../assets/icon.png',import.meta.url));
+  const attachments={saveImages:async()=>[ref],saveFile:async({data,name})=>({attachmentId:'file',bytes:data.length,name})};
+  const bodies=[];
+  t.mock.method(globalThis,'fetch',async(url,init)=>{bodies.push(JSON.parse(init.body));return Response.json({data:[{b64_json:png.toString('base64')}]});});
+  const f=fixture({attachments,definition:generationSkill,vision:false,provider:(s,a,o)=>generate(s,a,o,attachments)});
+  t.after(()=>f.api.dispose());await f.api.ready;f.selections.set('session',s);f.claim();f.load();
+  const {output,parameters:p}=f.definitions.get('imagen_generate').d;
+  assert.equal((p.properties??p).resolution.default,1024);
+  const first=await f.run({resolution:'1536x1024',quality:'high',complexity:'low',format:'webp',compression:0}).p;
+  assert.equal(first.status,'completed',first.error);
+  const content=output.render({},first), meta=output.presentationMeta({},first);
+  assert.deepEqual(content.map(b=>b.type),['text','file']);
+  const events=[{type:'tool/call',data:{name:'imagen_generate',callId:'c'}},{type:'tool/result',data:{meta,message:{role:'tool',source:{kind:'tool',callId:'c'},toolCallId:'c',content}}}];
+  assert.deepEqual(recoverTask(events,first.task_id,'session').media,first.media);
+  assert.equal(recoverTask(events,first.task_id,'other'),undefined);
+  await f.run().p;
+  await f.run({aspect_ratio:'3:2'}).p;
+  assert.deepEqual(bodies,[{model:s.modelId,prompt:'test',n:1,size:'1536x1024',quality:'high',complexity:'low',output_format:'webp',output_compression:0},
+    {model:s.modelId,prompt:'test',n:1,size:'1024x1024',quality:'low',complexity:'medium'},
+    {model:s.modelId,prompt:'test',n:1,size:'1536x1024',quality:'low',complexity:'medium'}]);
+});
+
+test('resume only looks up acknowledged jobs, publishes a file-only video and warns on uncertain submission',async t=>{
+  const selection=configured({id:'other',...profileFor('','grok-video')});
+  const file={attachmentId:'movie',name:'movie.mp4',bytes:78};
+  const calls=[],finished=[];
+  const checkpoints={resume:async(sid,accept)=>{
+    await accept('accepted',selection,{type:'video',count:1},'upstream');
+    await accept('unknown',selection,{type:'video',count:1});
+  },finish:async id=>finished.push(id)};
+  const f=fixture({checkpoints,vision:false,provider:async(s,a,o)=>{calls.push(o.resume);return {images:[],media:[{kind:'video',file}]};}});
+  t.after(()=>f.api.dispose());await f.api.ready;await flush();
+  assert.deepEqual(calls,['upstream']);assert.deepEqual(finished.sort(),['accepted','unknown']);
+  assert.match(f.api.getTask('session','unknown').error,/status unknown/);
+  const events=f.notices.map(data=>({type:'user/message',data:{...data,role:'user'}}));
+  assert.deepEqual(recoverTask(events,'accepted','session').media,[{kind:'video',file}]);
+  assert.equal(recoverTask(events,'accepted','another'),undefined);
+  events.find(e=>e.data.source.task_id==='accepted').data.content=events.find(e=>e.data.source.task_id==='accepted').data.content.slice(0,1);
+  assert.equal(recoverTask(events,'accepted','session'),undefined);
+});
 
 function receipt(definition=skill, tool='imagen_task') {
   const text=renderSkillContent({...definition,provider:'runtime'});
@@ -355,7 +449,7 @@ test('loading the workflow skill first does not grant generation or task tools',
   assert.equal(result.active.kind,'draft');
   assert.equal(state.selection('session').id,CUSTOM_WORKFLOW);
   assert.equal(result.draft.name,'Independent draft');
-  await assert.rejects(execute({action:'run'}),/Unsupported arguments/);
+  await assert.rejects(execute({action:'run'}),/Unsupported arguments|"action" must be one of/);
   assert.deepEqual([...f.definitions.keys()],['imagen_workflow','imagen_nodes']);
   f.load();
   assert.deepEqual([...f.definitions.keys()].sort(),['imagen_generate','imagen_nodes','imagen_task','imagen_workflow']);
@@ -627,13 +721,14 @@ test('output and reference capabilities update the skill and the tool together',
   const current = () => f.registeredSkills.get('imagen').d;
   const generate = () => f.definitions.get('imagen_generate').d;
   const fields = () => generate().parameters.properties ?? generate().parameters;
-  const references = 'Refer to input images in order and assign each a specific role.';
-  const motion = 'Describe what moves, how it moves, and how the motion ends or loops.';
-  assert.equal(current().description,'Load to generate or edit images, or to restore missing image tools.');
-  assert.match(current().content,/Reuse an existing image/);
-  assert.match(current().content,/rough preview by drawing or compositing/);
-  assert.match(current().content,/underlying structure outward/);
-  assert.match(current().content,/overlay directly on the checked result/);
+  const references = 'When combining references, identify them in input order.';
+  const motion = 'Matching endpoints can still hide a pause or a sudden reversal.';
+  await f.api.ready;
+  assert.equal(current().description,'Load to generate or edit images.');
+  assert.match(current().content,/geometry and viewpoint, reuse it/);
+  assert.match(current().content,/sketch or composite the layout first/);
+  assert.match(current().content,/work from back to front/);
+  assert.match(current().content,/draw the foreground directly over it/);
   assert.ok(current().content.includes(references));
   assert.ok(!current().content.includes(motion));
   f.load();
@@ -645,7 +740,7 @@ test('output and reference capabilities update the skill and the tool together',
   f.api.refreshSelections(f.agent.id);
   assert.equal(fields().type,undefined);
   f.claim();
-  assert.equal(current().description,'Load to generate or edit images or create animated GIFs, or to restore missing image tools.');
+  assert.equal(current().description,'Load to generate or edit images or create animated GIFs.');
   assert.equal(f.definitions.has('imagen_generate'),false);
   f.load();
   assert.ok(current().content.includes(motion));
@@ -664,7 +759,7 @@ test('output and reference capabilities update the skill and the tool together',
   Object.assign(f.s,{outputTypes:['gif'],supportsImages:false});
   f.agent.status = 'idle';
   f.events.get('agent/status')({agent:f.agent,status:'idle'});
-  assert.equal(current().description,'Load to create animated GIFs, or to restore missing image tools.');
+  assert.equal(current().description,'Load to create animated GIFs.');
   assert.doesNotMatch(current().content,/preview|overlay|input images/);
   f.load();
   assert.ok(current().content.includes(motion));

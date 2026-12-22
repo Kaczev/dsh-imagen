@@ -3,13 +3,14 @@ import { fileURLToPath } from 'node:url';
 import { Config, validateConfig } from './host/config.mjs';
 import { installApi } from './host/api.mjs';
 import { installTools } from './host/tools.mjs';
+import { openCheckpoints } from './host/checkpoints.mjs';
 import { workflowHasActiveTrigger } from './host/workflows.mjs';
 import { createWorkflowActions } from './host/workflow-actions.mjs';
 import { generate } from './providers/generate.mjs';
 
 export { Config };
 export const name = 'dsh-imagen';
-export const inject = ['connection', 'credentials', 'configEditor', 'attachments', 'tools', 'skills', 'agents', 'llm', 'systemPrompt'];
+export const inject = ['connection', 'credentials', 'configEditor', 'attachments', 'tools', 'skills', 'agents', 'llm', 'systemPrompt', 'storageDomain'];
 
 function skill(name) {
   const directory = new URL(`./skills/${name}/`, import.meta.url);
@@ -21,6 +22,8 @@ function skill(name) {
 
 export async function apply(ctx, rawConfig) {
   const config = validateConfig(rawConfig.get());
+  const checkpoints=await openCheckpoints(ctx);
+  ctx.effect(()=>()=>checkpoints.close());
   const imagen = skill('imagen');
   let removeKrea;
   const updateKrea = ({ kreaEnabled }) => {
@@ -33,12 +36,15 @@ export async function apply(ctx, rawConfig) {
     void api.state.reload(() => rawConfig.get()).catch(error => ctx.logger.warn('Imagen configuration reload failed', error));
   });
   const tools = installTools(ctx, {
+    checkpoints,
     getSelection: api.state.getSelection,
     workflowHasActiveTrigger,
     workflowActions: createWorkflowActions(api.state),
     generate: async (selection, args, options) => {
-      const apiKey = selection.connectionId ? await api.state.getApiKey(selection.connectionId, selection.url) : undefined;
-      return generate({ ...selection, apiKey }, args, options, ctx.attachments);
+      if (!selection.connectionId) return generate(selection, args, options, ctx.attachments);
+      const auth = api.state.connectionAuth(selection.connectionId, selection.url);
+      const apiKey = await api.state.getApiKey(selection.connectionId, selection.url);
+      return generate({ ...selection, auth, apiKey }, args, options, ctx.attachments);
     },
     skills: { imagen, workflow:skill('imagen-workflow') }, taskStore: api.taskStore,
   });

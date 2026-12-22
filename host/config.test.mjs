@@ -6,6 +6,8 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { workflowId } from './workflows.mjs';
+import { PROFILES,profileFor,normalizeProfile } from '../providers/capabilities.mjs';
+import { mediaParameters,prepareMedia } from './parameters.mjs';
 
 // Source-only tests exercise config behavior independent of the host's SDK.
 const standins = {
@@ -14,6 +16,98 @@ const standins = {
 };
 registerHooks({resolve(spec,ctx,next){try{return next(spec,ctx);}catch(error){if(!Object.hasOwn(standins,spec))throw error;return {url:`data:text/javascript,${encodeURIComponent(standins[spec])}`,shortCircuit:true};}}});
 const { Config, validateConfig, createConfiguration, CUSTOM_WORKFLOW } = await import('./config.mjs');
+
+test('all profiles survive schema validation and a round trip, including legacy defaults', async () => {
+  const rows={legacy:{},...PROFILES};
+  const config={connections:[{id:'one',name:'One',url:'https://one.invalid/v1',models:Object.entries(rows).map(([id,p])=>({id,...p}))}],
+    mediaPresets:[{name:'My video',...PROFILES.video}]};
+  const start=raw=>validateConfig(typeof Config==='function'?Config(structuredClone(raw)).get():raw);
+  const first=start(config);
+  assert.deepEqual(start(first),first);
+  for (const id of Object.keys(rows)) {
+    const state=createConfiguration({}, {...first,lastSelection:{id:`api:one:${id}`}});
+    const model=state.getSelection('session');
+    const fields=mediaParameters(model);
+    assert.equal(model.protocol,rows[id].protocol??'openai');
+    assert.equal(model.legacy,id==='legacy');
+    if (id==='video') assert.ok(!fields.count && !fields.type && fields.keyframes);
+    else assert.equal(prepareMedia(model,{prompt:'test'},fields).count,id==='legacy'?2:1);
+    if (typeof Config==='function') {
+      const {defineTool}=await import('@deepseek-ai/dsh-tools');
+      defineTool({name:'imagen_probe',description:'Probe',parameters:fields,output:{schema:{type:'json'},render(){return [];}},execute:async()=>({})});
+    }
+  }
+});
+
+test('provider authentication overrides obsolete model fields across protocols and recovery',async()=>{
+  const models=[{id:'one',...PROFILES.gemini,auth:'google'},{id:'two',...PROFILES.basic,auth:'bearer'}];
+  const url='https://gateway.invalid/v1';
+  const config=auth=>validateConfig({connections:[{id:'gateway',name:'Gateway',url,models,auth}]});
+  const first=config();
+  assert.ok(first.connections[0].models.every(row=>!('auth' in row)));
+  for(const model of models){
+    const state=createConfiguration({}, {...first,lastSelection:{id:`api:gateway:${model.id}`}});
+    assert.equal(state.getSelection('s').auth,'bearer');
+    await state.reload(()=>config('google'));
+    assert.equal(state.getSelection('s').auth,'google');
+    assert.equal(state.connectionAuth('gateway',url),'google');
+    assert.throws(()=>state.connectionAuth('gateway',url+'/other'),/no longer available/);
+  }
+});
+
+test('opening a legacy picker does not pin an implicit tier over a new model default',async()=>{
+  const legacy={id:'old',resolutions:[1024,2048]}, modern={id:'old',...profileFor('gpt-image-2.6-flare'),defaults:{resolution:2048}};
+  const config=row=>({connections:[{id:'one',name:'One',url:'https://one.invalid',models:[row]}]});
+  for (const explicit of [true,false]) {
+    const initial=validateConfig({...config(legacy),...(explicit&&{lastSelection:{id:'api:one:old',resolution:1024}})});
+    const state=createConfiguration({},initial);
+    assert.equal(state.getSelection('s').resolution,1024);
+    await state.reload(()=>config(modern));
+    const model=state.getSelection('s');
+    assert.equal(prepareMedia(model,{prompt:'x'},mediaParameters(model)).resolution,explicit?1024:2048);
+  }
+});
+
+test('resolution defaults reach requests and old automatic tiers never appear in the picker',()=>{
+  for(const [preset,tiers,expected,visible] of [
+    ['basic',[1024],1024,false],['gpt',['auto',2048,1024],1024,true],['gpt',['auto'],1024,false],
+    ['gemini',['4K','2K','1K'],'1K',true],['grok',['2k','1k'],'1k',true],['video',['1080p','720p','480p'],'480p',true]
+  ]){
+    const row={id:'img',...structuredClone(PROFILES[preset])};
+    row.capabilities.resolutions=tiers;
+    if(tiers.includes('auto'))row.defaults.resolution='auto';
+    const config=validateConfig({connections:[{id:'one',name:'One',url:'https://one.invalid',models:[row]}]});
+    const state=createConfiguration({},config),s=state.getSelection('s');
+    assert.ok(!s.resolutions.includes('auto'));assert.equal(s.showResolution,visible);
+    assert.equal(state.selection('s').resolution,expected);
+    assert.equal(prepareMedia(s,{prompt:'x'},mediaParameters(s)).resolution,expected);
+  }
+});
+
+test('square defaults and legacy automatic quality are resolved before exposing tool fields',()=>{
+  const p=profileFor('gpt-image-2.6-flare');
+  p.capabilities.quality.unshift('auto');p.defaults.quality='auto';
+  const s={...normalizeProfile(p),outputTypes:p.capabilities.outputTypes},fields=mediaParameters(s);
+  assert.equal(fields.aspect_ratio.default,'1:1');assert.ok(!fields.quality.enum.includes('auto'));
+  assert.equal(fields.quality.default,undefined);
+  assert.equal(prepareMedia(s,{prompt:'x'},fields).aspect_ratio,'1:1');
+  assert.equal(prepareMedia(s,{prompt:'x',images:['photo']},fields).aspect_ratio,undefined);
+  assert.equal(prepareMedia(s,{prompt:'x',aspect_ratio:'3:2'},fields).aspect_ratio,'3:2');
+  assert.equal(prepareMedia({...s,resolution:'1536x1024'},{prompt:'x'},fields).aspect_ratio,undefined);
+  assert.equal(normalizeProfile(PROFILES.gemini).defaults.aspect_ratio,'1:1');
+});
+
+test('reject conflicting preset defaults; operation-specific defaults do not override inputs',()=>{
+  const p=profileFor('gpt-image-2.6-flare');
+  p.capabilities.resolutions.push('1024x1024');
+  assert.throws(()=>normalizeProfile({...p,defaults:{resolution:'1024x1024',aspect_ratio:'16:9'}}),/conflict/);
+  assert.throws(()=>normalizeProfile({...p,defaults:{background:'transparent',format:'jpeg'}}),/Transparent/);
+  const s={...PROFILES.gemini,outputTypes:['image','svg'],defaults:{resolution:'1K',aspect_ratio:'1:1'}};
+  const fields=mediaParameters(s);
+  assert.equal(prepareMedia(s,{task:'upscale',images:['photo']},fields).resolution,undefined);
+  assert.equal(prepareMedia(s,{prompt:'x',images:['photo'],mask:'mask'},fields).resolution,undefined);
+  assert.equal(prepareMedia(s,{prompt:'x',resolution:'1080x1920'},fields).aspect_ratio,undefined);
+});
 
 test('legacy workflows keep their presets and default missing capabilities at startup', () => {
   const legacy = {name:'Legacy', path:'legacy.json', id:workflowId('legacy.json')};
@@ -441,6 +535,13 @@ test('model IDs are trimmed and unique within each connection', () => {
   assert.equal(validateConfig(config).connections[0].models[0].id, 'a');
   config.connections[0].models.push({id:'a'});
   assert.throws(() => validateConfig(config), /duplicate/i);
+});
+
+test('session picker uses saved aliases and otherwise preserves raw model IDs',()=>{
+  const models=[{id:'gpt-image-2.6',name:'GPT-Image-2.6',...PROFILES.basic},{id:'GROK-imagine-video-1.5',...PROFILES.video}];
+  const state=createConfiguration({},validateConfig({connections:[{id:'p',name:'P',url:'https://test.invalid',models}]}));
+  assert.deepEqual(state.selection('s').options.map(o=>[o.id,o.name]),[['api:p:gpt-image-2.6','GPT-Image-2.6'],['api:p:GROK-imagine-video-1.5','GROK-imagine-video-1.5']]);
+  assert.equal(state.getSelection('s').modelId,'gpt-image-2.6');
 });
 
 test('display names never change the request model and old ID copies follow a renamed ID', async () => {

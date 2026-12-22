@@ -1,7 +1,7 @@
 {
   "name": "@kaczev/dsh-imagen",
-  "version": "1.5.1",
-  "description": "Generate and edit images with OpenAI-compatible APIs or configured ComfyUI workflows.",
+  "version": "1.6.0",
+  "description": "Generate images, GIFs, SVGs and video with OpenAI, Gemini, Grok or configured ComfyUI workflows.",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -25,7 +25,8 @@
     "docs",
     "assets",
     "LICENSE",
-    "skills"
+    "skills",
+    "!**/*.test.mjs"
   ],
   "dsh": {
     "bundle": {
@@ -42,17 +43,21 @@
     }
   },
   "engines": {
-    "dsh": ">=0.2.2-rc.5"
+    "dsh": ">=0.3.0-rc.4"
   },
   "dependencies": {
-    "sharp": "0.35.5"
+    "sharp": "0.35.5",
+    "zod": "4.6.7"
+  },
+  "optionalDependencies": {
+    "@ffmpeg-installer/ffmpeg": "1.1.0"
   },
   "peerDependencies": {
     "@deepseek-ai/dsh-tools": ">=0.2.2-rc.5",
     "@deepseek-ai/dsh-llm": ">=0.2.2-rc.5",
     "@deepseek-ai/dsh-credentials": ">=0.2.2-rc.5",
     "@deepseek-ai/dsh-skill": ">=0.2.2-rc.5",
-    "@deepseek-ai/schemastery": "~3.18.5"
+    "@deepseek-ai/schemastery": ">=3.18.5"
   },
   "scripts": {
     "build": "node scripts/build-client.mjs",

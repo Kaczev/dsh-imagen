@@ -1,6 +1,10 @@
 window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
   const R=require('react'), h=R.createElement, {createPortal}=require('react-dom');
   const pkg='@kaczev/dsh-imagen', base='./api/imagen/';
+  const {PROFILES,profileFor,resolveProfile,normalizeProfile,defaultResolution,defaultRatio}=(()=>{
+    // @include providers/capabilities.mjs
+    return {PROFILES,profileFor,resolveProfile,normalizeProfile,defaultResolution,defaultRatio};
+  })();
   const css=`
     .imn,.imn-menu,.imn-composer{color:var(--dsw-alias-label-primary);font:inherit;min-width:0}
     .imn *,.imn-menu *,.imn-composer *{box-sizing:border-box}
@@ -136,7 +140,7 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
       const added = picker.candidates.filter(c => checked(c.id) && !configured.has(c.id)).map(create);
       return {defaultChecked, checked, rows:[...kept, ...added], forbidEmpty:rows.length>0 && !kept.length && !added.length};
     }
-    function discoveryDialog(picker, setPicker, state, workflows, accept) {
+    function discoveryDialog(picker, setPicker, state, workflows, accept, presetPicker) {
       if (!picker) return null;
       const query = picker.query.trim().toLowerCase();
       const visible = picker.candidates.filter(c => [c.id, c.name, c.path].some(value => value?.toLowerCase().includes(query)));
@@ -156,15 +160,16 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
       const empties = !workflows && state.forbidEmpty;
       return h(ui.Modal, {className:ms('fetchDialog'), open:true, onClose:cancel, closeLabel:t('关闭','Close'),
         title:workflows ? t('选择工作流','Choose workflows') : t('选择模型','Choose models'),
-        description:workflows ? t('勾选此目录中要使用的工作流。','Choose the workflows to use from this folder.') : t('这些是此提供商可用的模型。勾选的模型将组成模型列表。','These are the models this provider has available. Checked models make up the list.'),
+        description:workflows ? t('勾选此目录中要使用的工作流。','Choose the workflows to use from this folder.') : t('勾选要保留的模型。只有新增模型会预填能力，已有模型保留原设置。','Check the models to keep. Only new models get presets. Existing models keep their settings.'),
         footer:h(R.Fragment, null, h(ui.Button, {variant:'outline',onClick:cancel}, t('取消','Cancel')),
           h(ui.Button, {variant:'outline',disabled:empties,title:empties?t('请至少保留一个模型。','Keep at least one model checked.'):undefined,onClick:accept}, t('更新列表','Update list')))},
+        presetPicker,
         h('div', {className:ms('candidateToolbar')}, h('input', {className:ms('input','candidateSearch'), type:'search', value:picker.query, placeholder:search, 'aria-label':search,
           onChange:e=>setPicker({...picker,query:e.target.value})}), h(ui.Button, {variant:'ghost',size:'sm',disabled:!visible.length,onClick:()=>choose(visible,!all)}, all?t('取消全选','Deselect all'):t('全选','Select all'))),
         !visible.length ? h('p',{role:'status',className:ms('candidateEmpty')},workflows?t('没有匹配的工作流。','No matching workflows.'):t('没有匹配的模型。','No matching models.')) :
           h('ul',{className:ms('candidateList')},...visible.map(c=>h('li',{key:c.id,className:ms('candidate')},h('label',{className:ms('candidateLabel')},
             h('input',{type:'checkbox',checked:state.checked(c.id),onChange:e=>choose([c],e.target.checked)}),
-            h('span',{className:ms('candidateId'),title:c.name||c.id},workflows?(c.path||c.name):c.id))))));
+            h('span',{className:ms('candidateId'),title:workflows?c.name||c.id:c.id},workflows?(c.path||c.name):c.id))))));
     }
     const rowKeys = new WeakMap();
     const autofocusRows = new WeakSet();
@@ -182,7 +187,7 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
       return snapshot;
     }
     const modelIdError = (row, rows) => !row.id.trim() ? t('请输入模型 ID。','Enter a model ID.') : rows.some(other=>other!==row && other.id.trim()===row.id.trim()) ? t('模型 ID 已存在。','This model ID is already listed.') : '';
-    const newModel=c=>({id:c.id,supportsImages:false,resolutionEnabled:false,resolutions:[1024]});
+    // @include media-settings.js
     const levelsOf = item => item.resolutions ?? [1024];
     function levelError(levels, index) {
       const value = Number(levels[index]);
@@ -225,22 +230,7 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
       return {expanded, toggle:id=>setExpanded(ids=>ids.includes(id)?ids.filter(x=>x!==id):[...ids,id]),dragging,start,target,over,preview,
         end(){start(null);over(null);}};
     }
-    function outputEditor(item, update, position) {
-      const outputs = item.outputTypes ?? ['image'];
-      const label = t('输出类型','Output types');
-      const options = [['image', t('图片','Image')], ['gif', 'GIF']];
-      return h('fieldset',{'aria-label':label+' '+position},
-        h('legend',{className:ms('modelFieldLabel')},label),
-        h('div',{className:ms('modelInputChoices')},...options.map(([type, name]) => {
-          const checked = outputs.includes(type);
-          const disabled = checked && outputs.length === 1;
-          return h(ui.Checkbox,{key:type,label:name,checked,disabled,onChange:enabled=>{
-            if (disabled && !enabled) return;
-            update({outputTypes:options.map(([value])=>value).filter(value=>value===type?enabled:outputs.includes(value))});
-          }});
-        })));
-    }
-    function modelRow(item, update, remove, apiModel, rows, reorder, editor) {
+    function modelRow(item, update, remove, apiModel, rows, reorder, editor, media) {
       const index = rows.indexOf(item), position = index + 1;
       const key = apiModel ? rowKey(item) : item.id;
       const idError = apiModel && modelIdError(item,rows);
@@ -265,8 +255,8 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
       const name=t('显示名称','Display name');
       const options=t('模型选项','Model options');
       const alias=item.name===id?'':item.name||'';
-      const hint=t('Imagen 将模型 ID 发给提供商。显示名称只用于模型列表，留空时显示模型 ID。','Requests use the model ID. The display name only appears in the picker and defaults to the model ID.');
-      const invalid=idError||levelsOf(item).some((_,i)=>levelError(levelsOf(item),i));
+      const hint=t('请求使用原始模型 ID。显示名称可自行修改。','Requests use the model ID. You can edit the display name.');
+      const invalid=idError||(apiModel?profileError(item):levelsOf(item).some((_,i)=>levelError(levelsOf(item),i)));
       return h('div',{key,className:ms('modelEntry'),'data-row-key':key,'data-invalid':!!invalid||undefined,'data-dragging':editor.dragging===key||undefined,
         draggable:!expanded||undefined,
         onDragStart:expanded?undefined:e=>{e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('application/x-imagen-model-order',String(position));editor.start(key);editor.preview.start(e,e.currentTarget);},
@@ -282,7 +272,7 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
               input(idLabel,id,{readOnly:!apiModel,autoFocus:autofocusRows.has(item),onChange:apiModel?e=>update({id:e.target.value}):undefined,'aria-invalid':!!idError,'aria-describedby':idError?`imn-id-${key}`:undefined}),
               idError&&h('small',{id:`imn-id-${key}`,className:ms('error')},idError)),
             h('label',{className:ms('modelField','modelName')},h('span',{className:ms('modelFieldLabel')},name),
-              input(name,item.name||'',{readOnly:!apiModel,placeholder:apiModel?t('留空时使用模型 ID','Defaults to the model ID'):name,onChange:e=>update({name:e.target.value})})))
+              input(name,item.name??(apiModel?defaultModelName(id):''),{readOnly:!apiModel,onChange:e=>update({name:e.target.value})})))
           :h('div',{className:ms('modelSummary'),onClick:()=>editor.toggle(key)},
             h('span',{className:ms('modelSummaryId'),title:id,'data-unnamed':!id||undefined},id||idLabel),
             alias&&h('span',{className:ms('modelSummaryName'),title:alias},alias)),
@@ -292,9 +282,9 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
             onClick:e=>{e.currentTarget.focus();editor.toggle(key);}},h(expanded?ui.IconChevronDownOutlineRegular:ui.IconChevronRightOutlineRegular,{size:14})),
           h('button',{type:'button',className:ms('iconButton','iconButtonDanger'),'aria-label':t('删除模型','Delete model')+' '+position,title:t('删除模型','Delete model'),onClick:remove},h(ui.IconTrashOutlineRegular,{size:14})),
           expanded&&apiModel&&h('p',{className:ms('modelHint')},hint),
-          expanded && h('div',{className:ms('modelAdvanced')},h('div',{className:ms('modelTypes')},h('fieldset',{'aria-label':t('输入类型','Input types')+' '+position},
+          expanded && (apiModel?mediaEditor(item,update,position,media):h('div',{className:ms('modelAdvanced')},h('div',{className:ms('modelTypes')},h('fieldset',{'aria-label':t('输入类型','Input types')+' '+position},
             h('legend',{className:ms('modelFieldLabel')},t('输入类型','Input types')),h('div',{className:ms('modelInputChoices')},
-              h(ui.Checkbox,{label:t('文本','Text'),checked:promptAllowed&&item.supportsPrompt!==false,disabled:true}),h(ui.Checkbox,{label:t('图片','Image'),checked:imageAllowed&&(item.supportsImages??!apiModel),disabled:!imageAllowed,onChange:supportsImages=>update({supportsImages})}))),apiModel&&outputEditor(item,update,position)),resolutionEditor(item,update,position,sizeAllowed))));
+              h(ui.Checkbox,{label:t('文本','Text'),checked:promptAllowed&&item.supportsPrompt!==false,disabled:true}),h(ui.Checkbox,{label:t('图片','Image'),checked:imageAllowed&&(item.supportsImages??!apiModel),disabled:!imageAllowed,onChange:supportsImages=>update({supportsImages})})))),resolutionEditor(item,update,position,sizeAllowed)))));
     }
     // Adapted from DSH ApiKeyInput, apiKeyFailure and EditorFooter (MIT).
     function keyFailure({apiKey:raw='',hasKey}) {
@@ -338,11 +328,12 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
               h('path',{d:eye+(revealed?'M2.5 2.5L13.5 13.5':'M10 8C10 9.1 9.1 10 8 10C6.9 10 6 9.1 6 8C6 6.9 6.9 6 8 6C9.1 6 10 6.9 10 8Z')})))),
         error&&h('p',{className:ms('error')},error));
     }
-    function editorFooter({saving,creating,blocked,cancel,submit,note,hint}) {
+    function editorFooter({saving,creating,blocked,cancel,submit,note,hint,dirty}) {
       const label=creating ? saving?t('创建中…','Creating…'):t('创建提供商','Create provider')
         : saving?t('保存中…','Applying…'):t('保存','Apply');
       return h('div',{className:ms('editorFooter','editorFooterSticky')},
-        h('div',{className:ms('editorNotes')},note?h('p',{className:ms('error'),role:'alert'},note):hint&&h('p',{className:ms('notice')},hint)),
+        h('div',{className:ms('editorNotes')},note?h('p',{className:ms('error'),role:'alert'},note):hint&&h('p',{className:ms('notice')},hint),
+          dirty&&!saving&&!note&&h('p',{role:'status',className:ms('notice')},creating?t('尚未保存。请创建提供商以保留修改。','Unsaved changes. Create the provider to keep them.'):t('尚未保存。请点击「保存」以保留修改。','Unsaved changes. Select Apply to keep them.'))),
         h('div',{className:ms('editorActions')},button(t('取消','Cancel'),cancel,saving,ms('secondaryButton')),
           button(label,submit,!!(saving||blocked),ms('primaryButton'))));
     }
@@ -357,10 +348,12 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
         return ['http:','https:'].includes(u.protocol)&&!u.username&&!u.password&&!u.search&&!u.hash?u.origin:'';
       } catch {return '';}
     }
-    function Connection({c,update,remove,editing,toggle,original,revision,actions={},notice}){
+    function Connection({c,update,remove,editing,toggle,original,revision,actions={},notice,presets=[],savePresets,connections=[]}){
       const [advanced,setAdvanced]=R.useState(!c.url||!!c.keyNeedsApproval),[modelsOpen,setModelsOpen]=R.useState(true);
       const [catalog,setCatalog]=R.useState(null),[busy,work]=R.useState(false),[err,fail]=R.useState('');
       const [checkedUrl,checkUrl]=R.useState(false);
+      const [dialog,openDialog]=R.useState(null);
+      const protocol=c.protocol||'openai', auth=c.auth||'bearer';
       const editor=useRowEditor(),error=keyFailure(c);
       const keyInput=useApiKeyInput(c,update,actions.saving||c.keyWritable===false,error);
       const reuse=!!c.hasKey&&!c.clearKey&&!c.apiKey;
@@ -370,20 +363,26 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
       const urlError=checkedUrl&&!target?t('请输入不含凭据、查询参数和片段的 HTTP 或 HTTPS 地址。','Enter an HTTP(S) base URL without credentials, query or fragment.'):'';
       async function discover(){
         if(error||c.clearKey||actions.blocked||!target)return;
-        work(true);fail('');try{const data=await request('models',post({id:c.id,url:c.url,configRevision:revision,useSavedKey:reuse,...c.apiKey?{apiKey:c.apiKey.trim()}:{}}));if(data.models.length)setCatalog({...makePicker(data.models.map(id=>({id}))),url:c.url});else fail(t('提供商没有返回模型。可手动添加。','The provider listed no models. Add them by hand.'));}catch(e){fail(e.message);}finally{work(false);}
+        work(true);fail('');try{
+          const data=await request('models',post({id:c.id,url:c.url,protocol,auth,configRevision:revision,useSavedKey:reuse,...c.apiKey?{apiKey:c.apiKey.trim()}:{}}));
+          const candidates=data.models.map(id=>({id}));
+          if(candidates.length)setCatalog({...makePicker(candidates),url:c.url,protocol,auth,revision});
+          else fail(t('提供商没有返回模型。可手动添加。','The provider listed no models. Add them by hand.'));
+        }catch(e){fail(e.message);}finally{work(false);}
       }
       function addModel() {
-        const row = newModel({id:''});
+        const row = newModel('',protocol);
+        prefillRows.add(row);
         autofocusRows.add(row);
         editor.toggle(rowKey(row));
         update({models:[...c.models,row]});
       }
       function editModel(row, patch) {
-        const next = {...row,...patch};
-        rowKeys.set(next,rowKey(row));
+        const next = editMediaModel(row,patch,protocol);
         update({models:c.models.map(model=>model===row?next:model)});
       }
-      const proposed=catalog?pickerState(catalog,c.models,newModel):null;
+      const media={c,protocol,presets,connections,savePresets,dialog,openDialog,update};
+      const proposed=catalog?pickerState(catalog,c.models,({id})=>newModel(id,protocol,chosenPreset(media,catalog.preset))):null;
       const fold=(label,open,change)=>h('button',{type:'button',className:ms('foldToggle'),'aria-expanded':open,onClick:()=>change(!open)},label,h(open?ui.IconChevronDownOutlineRegular:ui.IconChevronRightOutlineRegular,{size:14}));
       function submit(event){
         if(error)return focusInvalid(event,editor);
@@ -392,24 +391,35 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
         return actions.submit();
       }
       return h('li',{className:'imn-card','data-open':editing||undefined},providerHeader({name:original?.name||c.name||t('新连接','New connection'),custom:true,credential:c.hasKey,pendingApproval:c.keyNeedsApproval,editing,toggle,remove,notice}),
-        editing&&h('div',{className:'imn-editor','data-footer-note':!!(actions.note||hint)||undefined},
+        editing&&h('div',{className:'imn-editor','data-footer-note':!!(actions.note||hint||actions.dirty)||undefined},
           keyInput,
           c.clearKey&&h('p',{className:ms('notice')},t('保存以清除已保存的 API 密钥。','Apply to clear the saved API key.')),
           h('section',{className:ms('modelCatalog')},h('div',{className:ms('modelListHead')},fold(t('模型','Models'),modelsOpen,setModelsOpen),
             button(busy?t('正在获取…','Asking the provider…'):t('获取可用模型','Fetch available models'),discover,!!(busy||!target||error||c.clearKey||actions.blocked),ms('linkButton'))),
-            catalog?.url===c.url&&discoveryDialog(catalog,setCatalog,proposed,false,()=>{update({models:proposed.rows});setCatalog(null);setModelsOpen(true);}),
+            catalog&&catalog.url===c.url&&catalog.protocol===protocol&&catalog.auth===auth&&catalog.revision===revision&&discoveryDialog(catalog,setCatalog,proposed,false,()=>{update({models:proposed.rows});setCatalog(null);setModelsOpen(true);},
+              presetSelect(media,t('新增模型的预设','Preset for new models'),catalog.preset,preset=>setCatalog({...catalog,preset}),t('按型号和默认协议预填','Use model ID and default protocol'))),
             err&&h('p',{role:'alert',className:ms('error')},err),
             modelsOpen&&h(R.Fragment,null,
-              c.models.length?h('div',{className:ms('modelList')},...c.models.map(m=>modelRow(m,p=>editModel(m,p),()=>update({models:c.models.filter(row=>row!==m)}),true,c.models,models=>update({models}),editor))):h('p',{className:ms('modelEmpty')},t('尚未添加模型。','No models added.')),
-              h('button',{type:'button',className:ms('addModelButton'),onClick:addModel},t('添加模型','Add model'),h(ui.IconPlusOutlineRegular,{size:14})))),
+              c.models.length?h('div',{className:ms('modelList')},...c.models.map(m=>modelRow(m,p=>editModel(m,p),()=>update({models:c.models.filter(row=>row!==m)}),true,c.models,models=>update({models}),editor,media))):h('p',{className:ms('modelEmpty')},t('尚未添加模型。','No models added.')),
+              h('div',{className:ms('modelListHead')},
+                h('button',{type:'button',className:ms('addModelButton'),onClick:addModel},t('添加模型','Add model'),h(ui.IconPlusOutlineRegular,{size:14})),
+                h('div',{className:'imn-inline'},
+                  c.models.length>0&&button(t('批量应用预设','Apply preset to models'),()=>openDialog({kind:'batch',selected:[]}),false,ms('linkButton')),
+                  button(t('管理预设','Manage presets'),()=>openDialog({kind:'manage',json:''}),false,ms('linkButton')))),
+              dialog&&presetDialog(media))),
           h('section',{className:ms('modelCatalog')},h('div',{className:ms('modelListHead')},fold(t('高级设置','Advanced settings'),advanced,setAdvanced)),
             advanced&&h(R.Fragment,null,field(t('提供商显示名称','Provider display name'),c.name,name=>update({name})),
               field(t('API 基础地址（按服务商要求填写 /v1）','API base URL (include /v1 if required)'),c.url,url=>update({url}),{placeholder:'https://api.example.com/v1','aria-invalid':!!urlError}),
-              urlError&&h('p',{className:ms('error')},urlError))),
+              urlError&&h('p',{className:ms('error')},urlError),
+              h('div',{className:ms('mediaGrid')},
+                mediaSelect(t('默认协议','Default protocol'),protocol,protocolOptions,protocol=>update({protocol})),
+                mediaSelect(t('鉴权方式','Authentication'),auth,authOptions,auth=>update({auth}))),
+              h('p',{className:ms('modelHint')},t('此连接的所有模型共用一种鉴权方式。除非服务商要求使用 x-goog-api-key，否则保留 Bearer。','All models on this connection share one authentication method. Keep Bearer unless your provider requires x-goog-api-key.')))),
           editorFooter({...actions,submit,hint})));
     }
     function Settings(){
       const [editing,setEditing]=R.useState('');
+      const [switchTo,confirmSwitch]=R.useState(null);
       const [creating,setCreating]=R.useState(false),[deleting,setDeleting]=R.useState(null),[savedId,announce]=R.useState('');
       const [saving,setSaving]=R.useState(false);
       const editor=useRowEditor();
@@ -463,14 +473,19 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
       const flows=editing==='@workflows';
       const active=cfg.connections.find(c=>c.id===editing);
       const invalidRow = (flows?cfg.workflows:active?.models??[]).find(row=>{
+        if(!flows)return modelIdError(row,active.models)||profileError(row);
         const levels = levelsOf(row);
-        return !levels.length || levels.some((_,i)=>levelError(levels,i)) || (!flows && modelIdError(row,active.models));
+        return !levels.length || levels.some((_,i)=>levelError(levels,i));
       });
       const folderChanged=folder.trim()!==(cfg.workflowFolder||'');
       const blocked=!!conflict||(flows&&folderChanged&&cfg.workflows.some(w=>w.path));
       const numericRow = row => row.resolutions ? {...row,resolutions:row.resolutions.map(Number)} : row;
       function open(id=''){
-        setDraft(null);discoveries(null);setCreating(false);setEditing(id);notify('');announce('');setDeleting(null);
+        setDraft(null);discoveries(null);setCreating(false);setEditing(id);notify('');announce('');setDeleting(null);confirmSwitch(null);
+      }
+      function switchEditor(id){
+        if(draft)return confirmSwitch(id);
+        return id?open(id):addConnection();
       }
       async function save(remove=false){
         const state=sync.current;
@@ -482,10 +497,11 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
         try{
           // Deletion commits against the saved snapshot, never against an open draft.
           const clean={...latest};
+          if(!remove&&cfg.mediaPresets)clean.mediaPresets=cfg.mediaPresets;
           if(!remove&&flows){clean.workflowFolder=folder.trim();clean.workflows=cfg.workflows.map(numericRow);}
           const rows=remove?latest.connections.filter(row=>row.id!==deleting.id):cfg.connections;
           clean.connections=rows.map(({hasKey,keyPreview,keyWritable,keyNeedsApproval,apiKey,clearKey,...c})=>({
-            ...c,models:c.models.map(row=>({...numericRow(row),id:row.id.trim()})),
+            ...c,models:c.models.map(row=>({...serializeModel(row),id:row.id.trim()})),
             ...(!remove&&c.id===editing&&(apiKey?{apiKey:apiKey.trim()}:clearKey?{clearKey:true}:keyNeedsApproval?{useSavedKey:true}:{}))
           }));
           const saved=await request('config',post(clean));
@@ -504,35 +520,39 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
       function addConnection(){
         const id=crypto.randomUUID();
         open(id);setCreating(true);
-        setDraft({...latest,connections:[...latest.connections,{id,name:'',url:'',models:[]}]});
+        setDraft({...latest,connections:[...latest.connections,{id,name:'',url:'',protocol:'openai',auth:'bearer',models:[]}]});
       }
-      const actions={saving,creating,blocked,cancel:()=>open(),invalid:invalidRow,submit:()=>save(),
+      const actions={saving,creating,blocked,dirty:!!draft,cancel:()=>open(),invalid:invalidRow,submit:()=>save(),
         note:conflict?t('配置已更新，请在页首处理草稿。','Settings changed. Review your draft at the top of the page.'):deleting?'':msg};
       const savedNotice=(id,name)=>savedId===id?t(`已保存 ${name}。`,`Saved ${name}.`):'';
       const closeDelete=()=>{if(!saving){setDeleting(null);notify('');}};
       const staleDelete=deleting&&deleting.revision!==latest.configRevision;
       return h('section',{className:'imn imn-settings'},sheet(),h('fieldset',{disabled:busy||saving},
         h('h3',null,t('模型','Models')),
-        h('p',{className:'imn-intro'},t('管理生图模型和 ComfyUI 工作流，以及各自支持的分辨率。','Manage image models, ComfyUI workflows and their supported resolutions.')),
+        h('p',{className:'imn-intro'},t('管理图片和视频模型的能力与默认值，以及 ComfyUI 工作流。','Manage image and video models, their capabilities and defaults, and ComfyUI workflows.')),
         conflict&&h('div',{className:'imn-inline',role:'alert'},
           h('span',null,t('配置已在别处更新。当前保留了你的草稿，请先复制需要保留的内容。','Settings changed elsewhere. Copy any edits you want to keep before reloading.')),
           button(t('放弃草稿并重新加载','Discard draft and reload'),()=>open())),
         h('ul',{className:'imn-providers'},
           ...cfg.connections.map(c=>{
             const original=latest.connections.find(row=>row.id===c.id),editingRow=editing===c.id;
-            return h(Connection,{key:c.id+':'+editingRow,c,original,revision:cfg.configRevision,editing:editingRow,actions,
-              notice:savedNotice(c.id,c.name||c.id),toggle:()=>open(c.id),update:p=>patch('connections',c.id,p),
+            return h(Connection,{key:c.id+':'+editingRow,c,original,revision:cfg.configRevision,editing:editingRow,actions,connections:cfg.connections,presets:cfg.mediaPresets,savePresets:value=>update('mediaPresets',value),
+              notice:savedNotice(c.id,c.name||c.id),toggle:()=>switchEditor(c.id),update:p=>patch('connections',c.id,p),
               remove:original&&!conflict&&(!draft||editingRow)?()=>{notify('');setDeleting({id:c.id,name:original.name||c.id,revision:cfg.configRevision});}:undefined});
           }),
-          h('li',{className:'imn-card','data-open':flows||undefined},providerHeader({name:'ComfyUI',editing:flows,toggle:()=>open('@workflows'),notice:savedNotice('@workflows','ComfyUI')}),
-            flows&&h('div',{className:'imn-editor','data-footer-note':!!actions.note||undefined},field(t('ComfyUI 安装目录或工作流目录','ComfyUI installation or workflow folder'),folder,value=>update('folderInput',value)),
+          h('li',{className:'imn-card','data-open':flows||undefined},providerHeader({name:'ComfyUI',editing:flows,toggle:()=>switchEditor('@workflows'),notice:savedNotice('@workflows','ComfyUI')}),
+            flows&&h('div',{className:'imn-editor','data-footer-note':!!(actions.note||actions.dirty)||undefined},field(t('ComfyUI 安装目录或工作流目录','ComfyUI installation or workflow folder'),folder,value=>update('folderInput',value)),
               folderChanged&&cfg.workflows.some(w=>w.path)&&h('small',null,t('获取新目录将替换原目录的工作流选择。','Fetching a new folder replaces workflow selections from the previous folder.')),
               h('section',{className:ms('modelCatalog')},h('div',{className:ms('modelListHead')},h('span',{className:ms('modelCatalogTitle')},t('工作流','Workflows')),button(t('获取工作流','Fetch workflows'),discover,busy||!folder.trim(),ms('linkButton'))),
                 catalog?.revision===cfg.configRevision&&discoveryDialog(catalog,discoveries,flowDraft,true,acceptFlow),
                 h('div',{className:ms('modelList')},...cfg.workflows.map(w=>modelRow(w,p=>patch('workflows',w.id,p),()=>drop('workflows',w.id),false,cfg.workflows,rows=>update('workflows',rows),editor)))),
               editorFooter({...actions,submit:event=>invalidRow?focusInvalid(event,editor,invalidRow.id):save()})))),
-        !creating&&button(t('添加提供商','Add provider'),addConnection,false,'imn-add-provider'),
+        !creating&&button(t('添加提供商','Add provider'),()=>switchEditor(''),false,'imn-add-provider'),
         !editing&&!deleting&&msg&&h('p',{role:'alert',className:ms('error')},msg)),
+        switchTo!==null&&h(ui.Modal,{open:true,onClose:()=>confirmSwitch(null),closeLabel:t('关闭','Close'),title:t('放弃未保存的修改？','Discard unsaved changes?'),
+          description:t('切换后，当前修改和预设草稿都会丢失。若要保留，请返回并保存。','Switching discards this draft, including preset changes. Return and save first to keep it.'),
+          footer:h(R.Fragment,null,h(ui.Button,{variant:'outline',onClick:()=>confirmSwitch(null)},t('继续编辑','Keep editing')),
+            h(ui.Button,{onClick:()=>switchTo?open(switchTo):addConnection()},t('放弃并切换','Discard and switch')))}),
         deleting&&h(ui.Modal,{open:true,onClose:closeDelete,closeLabel:t('关闭','Close'),title:t(`删除 ${deleting.name}？`,`Delete ${deleting.name}?`),
           description:t(`删除 ${deleting.name} 会移除其配置和存储的 API 密钥。`,`Deleting ${deleting.name} removes its configuration and stored API key.`),
           footer:h(R.Fragment,null,h(ui.Button,{variant:'outline',disabled:saving,onClick:closeDelete},t('取消','Cancel')),

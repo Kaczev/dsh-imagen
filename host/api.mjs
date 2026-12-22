@@ -12,6 +12,48 @@ const readJson = async request => {
   return request.json();
 };
 
+function byteRange(header, size) {
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(header);
+  if (!match || (!match[1] && !match[2])) return;
+  const start = match[1] ? Number(match[1]) : Math.max(0,size-Number(match[2]));
+  const end = match[1] && match[2] ? Math.min(Number(match[2]),size-1) : size-1;
+  if (start <= end) return {start,end};
+}
+
+async function* byteSlice(stream, start, end, size) {
+  let offset = 0;
+  for await (const chunk of stream) {
+    const next = offset + chunk.byteLength;
+    if (next > size) throw Error('Attachment exceeds its recorded length.');
+    if (next > start && offset <= end) yield chunk.subarray(Math.max(0,start-offset),end+1-offset);
+    offset = next;
+    if (offset > end && end < size-1) return;
+  }
+  if (offset !== size) throw Error('Incomplete file attachment.');
+}
+
+function originalResponse(request, attachments, item, download) {
+  const {file,kind} = item;
+  const size = file.bytes;
+  const range = request.headers.get('range');
+  const part = range === null ? {start:0,end:size-1} : byteRange(range,size);
+  const headers = {...NO_STORE, 'accept-ranges':'bytes','x-content-type-options':'nosniff',
+    'content-security-policy':"default-src 'none'; sandbox"};
+  if (!part) return new Response(null,{status:416,headers:{...headers,'content-range':`bytes */${size}`}});
+  const {start,end} = part;
+  headers['content-length'] = String(end-start+1);
+  if (range !== null) headers['content-range'] = `bytes ${start}-${end}/${size}`;
+  // SVG and raster originals are never embedded: the only display route is /image.
+  headers['content-type'] = kind === 'video' ? 'video/mp4' : kind === 'gif' ? 'image/gif' : 'application/octet-stream';
+  if (!['video','gif'].includes(kind) || download) {
+    const name = file.name.replace(/[^\w.-]/g,'_');
+    headers['content-disposition'] = `attachment; filename="${name}"`;
+  }
+  const body = request.method === 'HEAD' ? null : ReadableStream.from(byteSlice(
+    attachments.readFileStream(file,request.signal),start,end,size));
+  return new Response(body,{status:range===null ? 200 : 206,headers});
+}
+
 export function installApi(ctx, config, onSave, taskStore = createTaskStore()) {
   let toolApi;
   const streams = new Set();
@@ -44,7 +86,7 @@ export function installApi(ctx, config, onSave, taskStore = createTaskStore()) {
   });
   route(`${ROOT}/models`, ['POST'], async request => {
     const body = await readJson(request);
-    return json({ models: await state.discover(body.url, body.apiKey, body.id, body.useSavedKey, body.configRevision) });
+    return json({ models: await state.discover(body.url, body.apiKey, body.id, body.useSavedKey, body.configRevision, body.protocol, body.auth) });
   });
   route(`${ROOT}/selection`, ['GET', 'POST'], async request => {
     const url = new URL(request.url);
@@ -102,10 +144,18 @@ export function installApi(ctx, config, onSave, taskStore = createTaskStore()) {
     const params = new URL(request.url).searchParams;
     const session = params.get('session'), id = params.get('id'), attachment = params.get('attachment');
     const task = session && id && attachment ? await findTask(ctx, taskStore, session, id, request.signal) : undefined;
-    const ref = task?.images?.find(image => image.attachmentId === attachment);
+    const ref = task?.status === 'completed' && task.images?.find(image => image.attachmentId === attachment);
     if (!ref) return failure(Error('Image not found.'), 404);
     const { data } = await ctx.attachments.readImage(ref, request.signal);
-    return new Response(data, { headers: { ...NO_STORE, 'content-type': ref.mediaType } });
+    return new Response(data, { headers: { ...NO_STORE, 'content-type': ref.mediaType, 'x-content-type-options':'nosniff' } });
+  });
+  route(`${ROOT}/media`, ['GET','HEAD'], async request => {
+    const params = new URL(request.url).searchParams;
+    const session = params.get('session'), id = params.get('id'), attachment = params.get('attachment');
+    const task = session && id && attachment ? await findTask(ctx,taskStore,session,id,request.signal) : undefined;
+    const item = task?.status === 'completed' && task.media?.find(row => row.file?.attachmentId === attachment);
+    if (!item || !Number.isSafeInteger(item.file.bytes) || item.file.bytes <= 0) return failure(Error('Media not found.'),404);
+    return originalResponse(request,ctx.attachments,item,params.has('download'));
   });
   route(`${ROOT}/animation`, ['GET'], async request => {
     const params = new URL(request.url).searchParams;

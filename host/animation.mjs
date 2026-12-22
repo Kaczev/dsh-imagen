@@ -140,7 +140,7 @@ export async function sampleAnimation(attachments, animation, signal) {
   if (frameCount !== animation.frameCount || durationMs !== animation.durationMs) {
     throw Error('GIF metadata does not match the animation reference.');
   }
-  const count = Math.min(frameCount, 6);
+  const count = Math.min(frameCount, 6, attachments.imageLimits?.maxImagesPerMessage ?? 6);
   const indices = [0];
   for (let i = 1; i < count - 1; i++) {
     // Draw evenly from the timeline while reserving distinct, ordered frames.
@@ -149,9 +149,12 @@ export async function sampleAnimation(attachments, animation, signal) {
     const target = times.at(-1) * i / (count - 1);
     let index = durationMs ? earliest : Math.round((frameCount - 1) * i / (count - 1));
     while (index < latest && times[index + 1] <= target) index++;
+    // Include consecutive frames on both sides of the loop seam.
+    if (count>=4 && i===1) index=1;
+    if (count>=4 && i===count-2) index=frameCount-2;
     indices.push(index);
   }
-  indices.push(frameCount - 1);
+  if (count>1) indices.push(frameCount - 1);
   const name = animation.file.name.replace(/\.gif$/i, '');
   const inputs = [];
   for (const index of indices) {

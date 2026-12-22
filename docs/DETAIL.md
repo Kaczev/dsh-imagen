@@ -1,9 +1,13 @@
-# Imagen image generation
+# Imagen images and video
 
-Imagen adds an image-generation tool to conversations. Configure OpenAI-compatible image APIs and ComfyUI workflows in the plugin settings page, then choose the model or workflow using the image selector beside the conversation input. Choose Off to disable image generation for that conversation.
+Choose a model beside the conversation input to generate images, GIFs, SVGs or videos. Choose **Off** to disable Imagen for that conversation.
 
-For local workflows, enter your ComfyUI installation or workflows folder and choose **Fetch workflows**. Open the options for a model or workflow to edit its short-edge presets in pixels. The preset selected beside the conversation input supplies the default for generation. A tool call can override it for one request. Turning resolution selection off uses the first preset.
+Add a provider and select the protocol your gateway accepts: OpenAI Images, Gemini, Grok Images or Grok Videos. Each model can override the connection protocol and authentication method. Known IDs prefill new entries only. To enable more features on an existing model, expand its row, apply a capability preset, review defaults and save the provider. You can also copy another model or import and export presets without credentials.
 
-API keys are kept in the profile credential store, not in the plugin configuration. ComfyUI is only contacted when a generation is requested; the plugin does not start it. The workflow list starts empty and shows the workflows you select from your folder.
+Set quality, complexity, resolution and other defaults per model. The assistant can override them for one request, even when the resolution picker is hidden. Existing image models keep their two-image default. New models default to one output.
 
-Generation can wait in the foreground for up to three minutes before continuing as a background task, or run in the background immediately. A Krea-specific prompt skill is optional and initially disabled.
+For video, use a first frame to animate a still or a reference image to reuse a subject in a new shot. Open a result to play or download the original. Preview and frame extraction use FFmpeg when available; missing previews do not remove saved originals. SVG previews are rasterized and each image layer is available separately.
+
+API keys stay in the profile credential store. For local workflows, enter your ComfyUI installation or workflows folder and choose **Fetch workflows**. Start ComfyUI yourself before running a workflow.
+
+Generation waits up to three minutes before continuing in the background, or can start there immediately. Interrupted Grok jobs with a known request ID resume by checking status, not by resubmitting. If submission status is unknown, check your provider before retrying. Stopping a local wait does not guarantee cancellation or prevent charges.

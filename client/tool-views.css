@@ -77,6 +77,10 @@ button.imn-tool-row{cursor:pointer}
 .imn-tool-viewerButton{width:32px;height:32px}
 .imn-tool-stage{display:grid;place-items:center;min-width:min(280px,calc(100vw - 44px));margin-top:6px;background:var(--imn-tool-surface);border-radius:var(--dsw-radius-md,8px);overflow:hidden}
 .imn-tool-stage img{display:block;width:auto;height:auto;max-width:100%;max-height:calc(100dvh - 118px);object-fit:contain}
+.imn-tool-viewer[data-video]{width:min(860px,calc(100% - 24px))}
+.imn-tool-stage video{display:block;width:100%;min-width:0;max-height:calc(100dvh - 118px);object-fit:contain;background:#000}
+.imn-tool-layers{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;max-height:25dvh;overflow:auto;padding:2px}
+.imn-tool-layers .imn-tool-action{min-height:32px}
 .imn-tool-viewer[data-gallery]{width:min(860px,calc(100% - 24px))}
 .imn-tool-viewer[data-gallery] .imn-tool-stage{height:min(580px,calc(100dvh - 118px));min-width:0;grid-template: minmax(0,1fr) / minmax(0,1fr)}
 .imn-tool-viewer[data-gallery] .imn-tool-stage img{width:100%;height:100%}

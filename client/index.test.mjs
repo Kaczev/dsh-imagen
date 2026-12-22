@@ -2,8 +2,8 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-const read=name=>readFileSync(new URL(name,import.meta.url),'utf8');
-const source=read('plugin.js').replace(/^[ \t]*\/\/ @include (model-select\.js|tool-views\.js)$/gm,(_,name)=>read(name));
+import {assembleClient} from '../scripts/build-client.mjs';
+const source=await assembleClient();
 const tick=()=>new Promise(r=>setImmediate(r));
 function harness(handler, language = 'en', browser = {}){
   let bucket,index,descriptor;
@@ -21,6 +21,7 @@ function harness(handler, language = 'en', browser = {}){
     useEffect(fn,deps){const i=index++,key=JSON.stringify(deps);if(bucket[i]?.key!==key){bucket[i]?.cleanup?.();bucket[i]={key,cleanup:fn()};}}
   };
   vm.runInNewContext(source,{
+    structuredClone,
     window:{__ModuleLoader__:{load:x=>{descriptor=x;}}},
     fetch:async(path,init)=>{
       const body=init.body?JSON.parse(init.body):null;
@@ -114,19 +115,19 @@ test('controlled selector preserves Imagen model, resolution, Off and provider c
   const initial=render();assert.match(selectTrigger(initial).props['aria-label'],/Portrait Flow/);assert.match(selectTrigger(initial).props['aria-label'],/4096/);
   selectTrigger(initial).props.onClick();let tree=render();findButton(tree,'Resolution').props.onClick();tree=render();findButton(tree,'1536').props.onClick();
   assert.equal(JSON.stringify(calls.at(-1)),JSON.stringify({id:'comfy:portrait',resolution:1536}));
-  tree=render();selectTrigger(tree).props.onClick();tree=render();findButton(tree,'Image model').props.onClick();tree=render();
+  tree=render();selectTrigger(tree).props.onClick();tree=render();findButton(tree,'Media model').props.onClick();tree=render();
   assert.deepEqual(nodes(tree,'menu-group').map(group=>group.props.label),['ComfyUI','Studio','Other']);
-  const off = findButton(tree,'Images off');
+  const off = findButton(tree,'Media off');
   off.props.onMouseMove();
   tree = render();
-  assert.equal(findButton(tree,'Images off').props['data-highlighted'],'');
+  assert.equal(findButton(tree,'Media off').props['data-highlighted'],'');
   nodes(tree,'button').find(n=>n.props.title==='Portrait Flow').props.onMouseMove();
   tree = render();
-  assert.equal(findButton(tree,'Images off').props['data-highlighted'],undefined);
+  assert.equal(findButton(tree,'Media off').props['data-highlighted'],undefined);
   assert.equal(nodes(tree,'button').find(n=>n.props.title==='Portrait Flow').props['data-highlighted'],'');
   assert.equal(calls.length,1);
-  findButton(tree,'Images off').props.onClick();assert.equal(JSON.stringify(calls.at(-1)),JSON.stringify({id:'off',resolution:''}));
-  assert.match(selectTrigger(render()).props['aria-label'],/Images off/);
+  findButton(tree,'Media off').props.onClick();assert.equal(JSON.stringify(calls.at(-1)),JSON.stringify({id:'off',resolution:''}));
+  assert.match(selectTrigger(render()).props['aria-label'],/Media off/);
 });
 test('search appears only above four Imagen models and ranks model names',()=>{
   const app=modelSelectHarness(),short=app.render({models:modelOptions.slice(0,4),selected:{id:'off',resolution:''}});
@@ -143,7 +144,7 @@ test('keyboard search can select a match and Escape returns from a drilled pane'
   input.props.onChange({target:{value:'wide'}});tree=app.render(props);assert.ok(nodes(tree,'button').some(n=>n.props.title==='Wide Canvas'));
   const key=(key,target=control)=>tree.props.onKeyDown({key,target,nativeEvent:{isComposing:false},preventDefault(){}});
   key('Enter');assert.equal(JSON.stringify(calls.at(-1)),JSON.stringify({id:'api:other:wide',resolution:4096}));
-  tree=app.render({...props,selected:{id:'api:other:wide',resolution:4096}});selectTrigger(tree).props.onClick();tree=app.render({...props,selected:{id:'api:other:wide',resolution:4096}});findButton(tree,'Image model').props.onClick();tree=app.render({...props,selected:{id:'api:other:wide',resolution:4096}});
+  tree=app.render({...props,selected:{id:'api:other:wide',resolution:4096}});selectTrigger(tree).props.onClick();tree=app.render({...props,selected:{id:'api:other:wide',resolution:4096}});findButton(tree,'Media model').props.onClick();tree=app.render({...props,selected:{id:'api:other:wide',resolution:4096}});
   const escape=tree.props.onKeyDown;escape({key:'Escape',target:{},nativeEvent:{isComposing:false},preventDefault(){}});tree=app.render({...props,selected:{id:'api:other:wide',resolution:4096}});assert.ok(findButton(tree,'Resolution'));
 });
 test('controlled loading, errors, retry and session changes remain explicit',()=>{
@@ -152,6 +153,22 @@ test('controlled loading, errors, retry and session changes remain explicit',()=
   tree=app.render({models:modelOptions,selected:{id:'off',resolution:''},error:'catalog failed',onRetry:()=>retry.push(true),sessionId:'old'});selectTrigger(tree).props.onClick();tree=app.render({models:modelOptions,selected:{id:'off',resolution:''},error:'catalog failed',onRetry:()=>retry.push(true),sessionId:'old'});
   assert.ok(nodes(tree,'div').some(node=>node.props.role==='alert'));findButton(tree,'Retry').props.onClick();assert.deepEqual(retry,[true]);
   tree.props.onKeyDown({key:'Escape',target:{},nativeEvent:{isComposing:false},preventDefault(){}});tree=app.render({models:modelOptions,selected:{id:'off',resolution:''},sessionId:'new'});assert.equal(selectTrigger(tree).props['aria-expanded'],false);
+});
+test('switching media models displays concrete resolution tiers and respects hidden pickers',()=>{
+  const app=modelSelectHarness(),models=['Film','Scene','Hidden'].map((name,i)=>({name,id:`api:c:${name}`,kind:'api',resolutions:['720p','1080p'],showResolution:i!==2,defaults:i===0?{}:{resolution:'720p'}}));
+  let selected={id:models[0].id,resolution:'1080p'};
+  const render=()=>app.render({models,selected,onSelect:next=>{selected=next;}});
+  const pick=name=>findButton(render(),name).props.onClick();
+  const choose=name=>{selectTrigger(render()).props.onClick();pick('Media model');pick(name);};
+  choose('Scene');assert.equal(selected.resolution,'');assert.match(selectTrigger(render()).props.title,/720p/);
+  choose('Film');assert.equal(selected.resolution,'');assert.match(selectTrigger(render()).props.title,/720p/);
+  selectTrigger(render()).props.onClick();pick('Resolution');assert.equal(findButton(render(),'Provider default'),undefined);
+  assert.equal(findButton(render(),'Auto'),undefined);pick('Back');assert.ok(findButton(render(),'Media model'));
+  assert.equal(selected.resolution,'');selectTrigger(render()).props.onClick();
+  selectTrigger(render()).props.onClick();pick('Resolution');pick('1080p');assert.equal(selected.resolution,'1080p');
+  selectTrigger(render()).props.onClick();pick('Resolution');pick('720p');assert.equal(selected.resolution,'');
+  choose('Hidden');assert.equal(selected.resolution,'');
+  selectTrigger(render()).props.onClick();assert.equal(findButton(render(),'Resolution'),undefined);
 });
 test('successful settings save reloads the mounted composer catalog',async()=>{
   let saved=false;const app=harness((path,body)=>{if(path.endsWith('config')){if(body)saved=true;return cfg;}return saved?catalog:{options:[],id:''};});
@@ -287,15 +304,15 @@ test('model catalog opens above advanced settings and new rows expand with label
   assert.equal(ids()[0].props['aria-invalid'],true);
   const before=app.calls.length;await click(render,'Apply');assert.equal(app.calls.length,before);
   assert.equal(findButton(render(),'Model options 1').props['aria-expanded'],true);
-  assert.equal(nodes(render(),'input').find(n=>n.props['aria-label']==='Display name 1').props.placeholder,'Defaults to the model ID');
+  assert.equal(nodes(render(),'input').find(n=>n.props['aria-label']==='Display name 1').props.value,'');
   assert.ok(nodes(render(),'p').some(n=>n.children[0]?.includes('Requests use the model ID')));
   const initial=nodes(render(),'switch')[0];
   assert.equal(initial.props.checked,false);
   assert.equal(initial.props.disabled,false);
   const help=nodes(render(),'tooltip').find(n=>n.children[0]?.children[0]==='?').props.label;
-  assert.match(help,/pick next to the message box is the default/);
-  assert.match(help,/different resolution for each generation/);
-  assert.match(help,/first preset.*1024 px/);
+  assert.match(help,/Hiding the picker keeps your default/);
+  assert.match(help,/model can still specify a resolution/);
+  initial.props.onChange(true);
   const key=rows()[0].props.key;
   enter(ids()[0],' custom ');
   assert.equal(rows()[0].props.key,key);
@@ -311,7 +328,9 @@ test('model catalog opens above advanced settings and new rows expand with label
   await click(render,'Apply');
   const added=app.calls.at(-1).body.connections[0].models[0];
   assert.equal(added.id,'custom');
-  assert.equal(added.resolutionEnabled,false);
+  assert.equal(added.supportsImages,true);
+  assert.equal(added.showResolution,true);
+  assert.equal(added.resolutionEnabled,true);
   assert.deepEqual(added.resolutions,[1024]);
 });
 test('workflow discovery and selection store relative path, tiers and workflow folder',async()=>{
@@ -351,16 +370,17 @@ test('picker stages search changes, preserves unlisted models and tuned rows',as
   await click(render,'Fetch available models');const modal=()=>nodes(render(),'dialog')[0];
   enter(nodes(modal(),'input').find(n=>n.props.type==='search'),'m2');click(render,'Select all');
   assert.equal(result,undefined);btn(modal().props.footer,'Cancel').props.onClick();assert.equal(result,undefined);
-  await click(render,'Fetch available models');const m2=()=>nodes(modal(),'li').find(li=>nodes(li,'span').some(span=>span.children[0]==='m2'));
+  await click(render,'Fetch available models');const m2=()=>nodes(modal(),'li').find(li=>nodes(li,'span').some(span=>span.children[0]==='m2'&&span.props.title==='m2'));
+  assert.ok(nodes(modal(),'span').some(span=>span.children[0]==='m1'&&span.props.title==='m1'));
   assert.equal(nodes(m2(),'input')[0].props.checked,false);
   enter(nodes(modal(),'input').find(n=>n.props.type==='search'),'m2');click(render,'Select all');btn(modal().props.footer,'Update list').props.onClick();
   assert.deepEqual([...result.models].map(m=>m.id),['m1','local','m2']);
   assert.equal(result.models[0],kept);
   assert.equal(result.models[1],manual);
   const fetched=result.models[2];
-  assert.equal(fetched.name,undefined);
-  assert.equal(fetched.resolutionEnabled,false);
-  assert.deepEqual([...fetched.resolutions],[1024]);
+  assert.equal(fetched.name,'M2');
+  assert.equal(fetched.showResolution,undefined);
+  assert.deepEqual([...fetched.capabilities.resolutions],[1024]);
 });
 test('row supports drag, keyboard order and independent image and resolution capabilities',async()=>{
   const rows=['a','b'].map(id=>({id,name:id,resolutions:[1024,1536]}));const data={...cfg,connections:[{...cfg.connections[0],models:rows}]};
@@ -373,12 +393,149 @@ test('row supports drag, keyboard order and independent image and resolution cap
   nodes(render(),'div').find(n=>n.props.className==='imn-ms-modelSummary').props.onClick();
   assert.equal(nodes(render(),'div').filter(n=>n.props.draggable).length,1);
   const rowA=()=>result.models.find(m=>m.id==='a');
-  nodes(render(),'checkbox').find(n=>n.props.label==='Image').props.onChange(true);assert.equal(rowA().supportsImages,true);
-  nodes(render(),'button').find(n=>n.props['aria-label']==='Remove preset 2').props.onClick();assert.deepEqual([...rowA().resolutions],[1024]);
+  nodes(render(),'checkbox').find(n=>n.props.label==='Image').props.onChange(true);assert.ok(rowA().capabilities.maxImages>0);
+  enter(fieldControl(render(),'Resolutions (short edge or WxH)'),'1024');assert.deepEqual([...rowA().capabilities.resolutions],[1024]);
   const updated=app.mount(c.type,{...c.props,c:{...c.props.c,models:result.models},editing:true,update:p=>{result=p;}});updated();
   nodes(updated(),'button').find(b=>b.props['aria-label']==='Model options 1').props.onClick({currentTarget:{focus(){}}});
-  const resolutionSwitch=nodes(updated(),'switch')[0];resolutionSwitch.props.onChange(false);assert.equal(rowA().resolutionEnabled,false);
-  resolutionSwitch.props.onChange(true);enter(nodes(updated(),'input').find(n=>n.props.type==='number'),'4096');assert.deepEqual([...rowA().resolutions],['4096']);
+  const resolutionSwitch=nodes(updated(),'switch')[0];resolutionSwitch.props.onChange(false);assert.equal(rowA().showResolution,false);
+  assert.equal(rowA().defaults.count,2);assert.equal(rowA().defaults.resolution,1024);
+  resolutionSwitch.props.onChange(true);enter(fieldControl(updated(),'Resolutions (short edge or WxH)'),'1024, 4096');assert.deepEqual([...rowA().capabilities.resolutions],[1024,4096]);
+});
+const selectField=(tree,label)=>nodes(tree,'select').find(node=>node.props['aria-label']===label);
+const apiRows=tree=>nodes(tree,'div').filter(n=>n.props['data-row-key']);
+const idInput=(tree,index=1)=>nodes(tree,'input').find(n=>n.props['aria-label']==='Model ID '+index);
+const modalOf=view=>nodes(view(),'dialog')[0];
+const dataOf=view=>connectionOf(view()).props.c;
+test('newly fetched image models accept references by default; disabling them survives rediscovery',async()=>{
+  const app=harness((path,body)=>path.endsWith('models')?{models:['gpt-image-2.6','my-model']}:body||cfg);
+  const page=settingsView(app);page();await tick();const card=editProvider(app,page);
+  async function fetchModels(){
+    await click(card,'Fetch available models');
+    assert.match(modalOf(card).props.description,/Existing models keep/);
+    btn(modalOf(card).props.footer,'Update list').props.onClick();
+  }
+  await fetchModels();
+  for(const model of dataOf(page).models)assert.ok(model.capabilities.maxImages>0);
+  findButton(card(),'Model options 1').props.onClick({currentTarget:{focus(){}}});
+  const images=()=>nodes(card(),'checkbox').find(box=>box.props.label==='Image');
+  assert.equal(images().props.checked,true);
+  images().props.onChange(false);await fetchModels();
+  assert.equal(images().props.checked,false);
+  await click(card,'Apply');const [bare,other]=app.calls.at(-1).body.connections[0].models;
+  assert.equal(bare.supportsImages,false);assert.equal(other.supportsImages,true);
+  assert.equal(bare.showResolution,false);assert.equal(bare.defaults.resolution,1024);
+});
+test('resolution defaults follow available tiers until the user chooses a value or a switch state',async()=>{
+  const app=harness((_,body)=>body||cfg),page=settingsView(app);page();await tick();const card=editProvider(app,page);
+  const picker=()=>nodes(card(),'switch')[0].props;
+  const resolution=()=>selectField(card(),'Resolution');
+  const options=()=>nodes(resolution(),'option').map(n=>n.props.value);
+  click(card,'Add model');enter(idInput(card()),'gpt-image-2.6-flare');
+  assert.deepEqual(options(),[1024,1536,2048]);assert.equal(resolution().props.value,1024);assert.equal(picker().checked,true);
+  enter(idInput(card()),'gemini-nano-banana-3');
+  assert.deepEqual(options(),['1K','2K','4K','8K']);assert.equal(resolution().props.value,'1K');
+  const tiers=value=>enter(fieldControl(card(),'Resolution options'),value);
+  tiers('1K');assert.equal(picker().checked,false);
+  tiers('4K,2K,1K');assert.equal(picker().checked,true);assert.equal(resolution().props.value,'1K');
+  enter(resolution(),'2K');picker().onChange(false);
+  tiers('');assert.equal(resolution(),undefined);
+  tiers('4K,2K,1K,8K');assert.equal(resolution().props.value,'2K');assert.equal(picker().checked,false);
+  tiers('4K,1K');assert.equal(resolution().props.value,'1K');
+  await click(card,'Apply');const saved=app.calls.at(-1).body.connections[0].models[0];
+  assert.equal(saved.showResolution,false);assert.equal(saved.defaults.resolution,'1K');
+});
+test('aspect ratio has a concrete default and quality offers provider default without auto',async()=>{
+  const app=harness((_,body)=>body||cfg),page=settingsView(app);page();await tick();const card=editProvider(app,page);
+  const select=label=>selectField(card(),label);
+  const options=label=>nodes(select(label),'option').map(n=>n.props.value);
+  click(card,'Add model');enter(idInput(card()),'gpt-image-2.6-flare');
+  assert.equal(select('Aspect ratio').props.value,'1:1');assert.ok(!options('Aspect ratio').includes(''));
+  assert.deepEqual(options('Quality'),['','low','medium','high','xhigh','max']);
+  assert.ok(options('Background').includes('auto'));
+  enter(idInput(card()),'gemini-nano-banana-3');assert.equal(select('Aspect ratio').props.value,'1:1');
+  enter(select('Aspect ratio'),'16:9');enter(fieldControl(card(),'Resolution options'),'1K,1536x1024');
+  enter(select('Resolution'),'1536x1024');assert.equal(select('Aspect ratio'),undefined);
+  enter(select('Resolution'),'1K');assert.equal(select('Aspect ratio').props.value,'16:9');
+  enter(select('Protocol'),'grok-image');assert.deepEqual(options('Quality'),['','low','medium']);
+  enter(select('Aspect ratio'),'3:2');enter(select('Quality'),'medium');
+  enter(fieldControl(card(),'Aspect ratio options'),'16:9,3:2,1:1');
+  assert.equal(select('Aspect ratio').props.value,'3:2');
+  await click(card,'Apply');const saved=app.calls.at(-1).body.connections[0].models[0];
+  assert.equal(saved.defaults.aspect_ratio,'3:2');assert.equal(saved.defaults.quality,'medium');
+});
+test('hand-entered IDs prefill only new untouched models; only the connection controls authentication',async()=>{
+  const app=harness((_,body)=>body||cfg),settings=settingsView(app);settings();await tick();
+  const card=editProvider(app,settings);
+  click(card,'Add model');enter(idInput(card()),'grok-imagine-video-1.5');
+  assert.equal(selectField(card(),'Protocol').props.value,'grok-video');
+  assert.equal(selectField(card(),'Resolution').props.value,'480p');
+  assert.equal(selectField(card(),'Quality'),undefined);assert.equal(selectField(card(),'Complexity'),undefined);
+  const model=()=>dataOf(settings).models[0];
+  const change=(name,value)=>enter(fieldControl(card(),name),value);
+  change('Resolution options','480p, 720p, 1080p, ');
+  assert.equal(fieldControl(card(),'Resolution options').props.value,'480p, 720p, 1080p, ');
+  change('Resolution options','480p, 720p, 1080p, 1440p');
+  enter(selectField(card(),'Resolution'),'1440p');
+  change('Max duration (s)','30');change('Duration (s)','24');change('Max voices','0');
+  enter(selectField(card(),'Audio'),'false');assert.equal(selectField(card(),'Model authentication'),undefined);
+  click(card,'Advanced settings');assert.equal(selectField(card(),'Authentication').props.value,'bearer');
+  enter(selectField(card(),'Authentication'),'google');
+  nodes(card(),'switch')[0].props.onChange(false);
+  enter(idInput(card()),'custom-film');assert.equal(model().protocol,'grok-video');
+  await click(card,'Apply');const saved=app.calls.at(-1).body.connections[0].models[0];
+  assert.equal(app.calls.at(-1).body.connections[0].auth,'google');
+  assert.equal(saved.showResolution,false);assert.equal('auth' in saved,false);assert.equal(saved.id,'custom-film');
+  assert.deepEqual(saved.defaults,{resolution:'1440p',aspect_ratio:'1:1',duration:24,audio:false});
+  assert.equal(saved.capabilities.maxVoices,0);assert.equal(saved.capabilities.maxDuration,30);
+  assert.deepEqual(saved.capabilities.resolutions,['480p','720p','1080p','1440p']);
+});
+test('discovery allows protocol and authentication overrides; preset applies only to newly checked IDs',async()=>{
+  const original={id:'known',supportsImages:false,resolutions:[2048],resolutionEnabled:false};
+  const snapshot={...cfg,connections:[{...cfg.connections[0],models:[original]}]};
+  const app=harness((path,body)=>path.endsWith('models')?{models:['known','future','future-2']}:body||snapshot);
+  const settings=settingsView(app);settings();await tick();const card=editProvider(app,settings);
+  click(card,'Advanced settings');enter(selectField(card(),'Default protocol'),'gemini');enter(selectField(card(),'Authentication'),'google');
+  await click(card,'Fetch available models');assert.equal(app.calls.at(-1).body.protocol,'gemini');assert.equal(app.calls.at(-1).body.auth,'google');
+  enter(selectField(card(),'Preset for new models'),'video');click(card,'Select all');btn(modalOf(card).props.footer,'Update list').props.onClick();
+  const [first,second,third]=dataOf(settings).models;
+  assert.equal(first,original);assert.equal(second.protocol,'grok-video');assert.equal(third.protocol,'grok-video');
+  await click(card,'Apply');assert.deepEqual(app.calls.at(-1).body.connections[0].models[0],original);
+});
+test('model settings copy between connections and preset JSON excludes credentials and unrelated fields',async()=>{
+  const data={...cfg,connections:[cfg.connections[0],{id:'secret-origin',name:'Source',url:'https://remote.invalid',hasKey:true,keyPreview:'secret',models:[{id:'first',resolutions:[4096]}]}]};
+  const app=harness((_,body)=>body||data),settings=settingsView(app);settings();await tick();const card=editProvider(app,settings);
+  click(card,'Add model');enter(idInput(card()),'alias');
+  const selector=()=>selectField(card(),'Apply capability preset');
+  const source=nodes(selector(),'option').find(n=>n.children[0]==='Source · first');enter(selector(),source.props.value);
+  assert.equal(selectField(card(),'Resolution').props.value,4096);assert.equal(dataOf(settings).models[0].id,'alias');
+  click(card,'Save as preset');enter(fieldControl(card(),'Preset name'),'Portable');btn(modalOf(card).props.footer,'Add preset').props.onClick();
+  click(card,'Manage presets');click(card,'Export all');
+  const json=()=>nodes(card(),'textarea')[0];
+  const exported=JSON.parse(json().props.value);assert.equal(exported.length,1);
+  assert.doesNotMatch(json().props.value,/secret|remote|first|alias|auth|apiKey/);
+  click(card,'Import JSON');assert.match(nodes(card(),'p').find(n=>n.props.role==='alert').children[0],/Duplicate/);
+  const copy={...exported[0],name:'Imported',apiKey:'discard',auth:'google',url:'https://other.invalid'};
+  copy.capabilities.secret='discard';copy.defaults.auth='discard';
+  enter(json(),JSON.stringify(copy));click(card,'Import JSON');btn(modalOf(card).props.footer,'Done').props.onClick();
+  click(card,'Add model');enter(idInput(card(),2),'other');
+  click(card,'Apply preset to models');enter(selectField(card(),'Capability preset'),'preset:Imported');click(card,'Select all');
+  btn(modalOf(card).props.footer,'Apply preset').props.onClick();
+  for(const row of apiRows(card()))assert.equal(selectField(row,'Resolution').props.value,4096);
+  await click(card,'Apply');const body=app.calls.at(-1).body;
+  assert.equal(body.mediaPresets.length,2);assert.doesNotMatch(JSON.stringify(body.mediaPresets),/discard|google|other.invalid/);
+  assert.deepEqual(body.connections[0].models.map(model=>model.id),['alias','other']);
+  assert.deepEqual(body.connections[1].models,data.connections[1].models);
+});
+test('invalid choices block saving and a cancelled draft discards staged presets',async()=>{
+  const app=harness(()=>cfg),settings=settingsView(app);settings();await tick();const card=editProvider(app,settings);
+  click(card,'Add model');enter(idInput(card()),'gpt-image-2.6-flare');
+  enter(selectField(card(),'Quality'),'high');enter(selectField(card(),'Complexity'),'medium');
+  enter(fieldControl(card(),'Quality options'),'low, low');
+  assert.equal(btn(card(),'Save as preset').props.disabled,true);await click(card,'Apply');assert.equal(app.calls.length,1);
+  enter(fieldControl(card(),'Quality options'),'low, medium, high, custom');enter(selectField(card(),'Quality'),'custom');
+  click(card,'Save as preset');enter(fieldControl(card(),'Preset name'),'Draft');btn(modalOf(card).props.footer,'Add preset').props.onClick();
+  assert.equal(connectionOf(settings()).props.presets[0].defaults.quality,'custom');
+  click(card,'Cancel');assert.equal(connectionOf(settings()).props.presets,undefined);assert.equal(dataOf(settings).models.length,0);
 });
 const gifFile={attachmentId:'file+1',name:'original.gif',bytes:12};
 const gifTask={task_id:'t/1',status:'completed',session_id:'s 1',animations:[{file:gifFile,frameCount:3,durationMs:700}],images:['first-frame'],images_are:'first_frames'};
@@ -530,6 +687,17 @@ test('partial outputs show a warning alongside downloadable images; failures hav
   assert.equal(textNodes(failed(),'p')[0],'No data');
 });
 
+test('a video can be opened from a lookup when its original card is not mounted',()=>{
+  const app=harness(noRequest),task={task_id:'movie',status:'completed',media:[{kind:'video',file:{name:'clip.mp4',attachmentId:'original'}}]};
+  const lookup=renderTool(app,'imagen_task',asCall(task,{action:'get'}));
+  assert.ok(component(lookup(),'Tile'));
+  assert.equal(findButton(child(app,lookup(),'Row'),'Locate result'),undefined);
+  const make=renderTool(app,'imagen_generate',asCall(task));
+  assert.ok(component(make(),'Tile'));
+  assert.equal(component(lookup(),'Tile'),undefined);
+  assert.ok(findButton(child(app,lookup(),'Row'),'Locate result'));
+});
+
 test('query locates an existing result without rendering media and cancel is only a receipt',()=>{
   const app=harness(noRequest),task={...gifTask};
   const queryView=renderTool(app,'imagen_task',asCall(task,{action:'get'}));
@@ -623,7 +791,7 @@ test('saved key stays read-only across address edits and discovery; Apply closes
   assert.equal(keyText(row()),keyed.connections[0].keyPreview);
   assert.match(nodes(row(),'div').find(n=>n.props.className==='imn-ms-editorNotes').children[0].children[0],/https:\/\/new.invalid/);
   await click(row,'Fetch available models');
-  assert.deepEqual(app.calls.at(-1).body,{id:'c',url:'https://new.invalid',configRevision:'v1',useSavedKey:true});
+  assert.deepEqual(app.calls.at(-1).body,{id:'c',url:'https://new.invalid',protocol:'openai',auth:'bearer',configRevision:'v1',useSavedKey:true});
   await click(row,'Apply');assert.equal(connectionOf(page()).props.editing,false);
   assert.deepEqual(app.calls.at(-1).body.connections[0],{...cfg.connections[0],url:'https://new.invalid'});
 });
@@ -657,16 +825,110 @@ test('replacement validates, reveals only the typed value, and returns to masked
   blur();assert.equal(keyText(row()),'•••••••');await click(row,'Apply');
   assert.equal(app.calls.at(-1).body.connections[0].apiKey,'new-key');
 });
-test('clear is staged, cancellation and switching editors discard it, failed saves retain it',async()=>{
+test('switching editors asks before discarding a staged clear and failed saves retain it',async()=>{
   const app=harness((path,body)=>body?Response.json({message:'not writable'},{status:400}):keyed),page=settingsView(app);page();await tick();
   function stage(){const row=editProvider(app,page);findButton(row(),'Clear API key').props.onClick();return row;}
   const row=stage();assert.equal(keyInput(row()).props.value,'');assert.equal(btn(row(),'Fetch available models').props.disabled,true);
   click(row,'Cancel');assert.equal(connectionOf(page()).props.c.clearKey,undefined);
-  stage();findButton(page(),'Edit ComfyUI').props.onClick();assert.equal(connectionOf(page()).props.c.clearKey,undefined);
+  stage();findButton(page(),'Edit ComfyUI').props.onClick();assert.equal(connectionOf(page()).props.c.clearKey,true);
+  btn(modalOf(page).props.footer,'Discard and switch').props.onClick();assert.equal(connectionOf(page()).props.c.clearKey,undefined);
   assert.equal(app.calls.length,1);
   const retry=stage();await click(retry,'Apply');assert.equal(app.calls.at(-1).body.connections[0].clearKey,true);
   assert.ok(nodes(retry(),'p').some(p=>p.children[0]==='not writable'));assert.ok(keyInput(retry()));
   click(retry,'Cancel');assert.equal(connectionOf(page()).props.c.clearKey,undefined);
+});
+test('pending preset changes survive attempts to edit another connection or create one',async()=>{
+  const app=harness(()=>({...cfg,connections:[...cfg.connections,{...cfg.connections[0],id:'second'}]})),page=settingsView(app);
+  page();await tick();const row=editProvider(app,page);
+  click(row,'Add model');enter(idInput(row()),'gpt-image-2.6-flare');click(row,'Save as preset');
+  enter(fieldControl(row(),'Preset name'),'Draft');btn(modalOf(row).props.footer,'Add preset').props.onClick();
+  assert.ok(nodes(row(),'p').some(p=>p.props.role==='status'&&p.children[0].includes('Unsaved')));
+  nodes(page(),'ul')[0].children[1].props.toggle();btn(modalOf(page).props.footer,'Keep editing').props.onClick();
+  assert.equal(connectionOf(page()).props.presets[0].name,'Draft');
+  click(page,'Add provider');modalOf(page).props.onClose();assert.equal(connectionOf(page()).props.presets[0].name,'Draft');
+  click(page,'Add provider');btn(modalOf(page).props.footer,'Discard and switch').props.onClick();
+  assert.equal(connectionOf(page()).props.presets,undefined);assert.equal(nodes(page(),'ul')[0].children[2].props.editing,true);
+  assert.equal(app.calls.length,1);
+});
+test('video reference images do not disable pinned frames; turning off audio disables voices',async()=>{
+  const app=harness((_,body)=>body||cfg),page=settingsView(app);page();await tick();const row=editProvider(app,page);
+  click(row,'Add model');enter(idInput(row()),'grok-imagine-video-1.5');
+  const box=label=>nodes(row(),'checkbox').find(check=>check.props.label===label);
+  box('Reference images').props.onChange(false);assert.equal(fieldControl(row(),'Max reference images').props.value,0);
+  assert.ok(box('First frame').props.checked&&box('Last frame').props.checked);
+  enter(selectField(row(),'Audio'),'true');box('Audio generation').props.onChange(false);
+  assert.equal(fieldControl(row(),'Max voices').props.disabled,true);assert.equal(selectField(row(),'Audio'),undefined);
+  assert.equal(box('Custom voices').props.disabled,true);
+  await click(row,'Apply');const saved=app.calls.at(-1).body.connections[0].models[0];
+  assert.equal(saved.capabilities.maxVoices,0);assert.equal(saved.defaults.audio,undefined);
+});
+test('Chinese validation identifies the invalid preset setting',async()=>{
+  const app=harness(()=>cfg,'zh'),page=settingsView(app);page();await tick();const row=editProvider(app,page);
+  click(row,'添加模型');enter(nodes(row(),'input').find(input=>input.props['aria-label']==='模型 ID 1'),'grok-imagine-video-1.5');
+  enter(fieldControl(row(),'最长时长（秒）'),'0');
+  assert.match(nodes(row(),'p').find(p=>p.props.role==='alert').children[0],/时长/);
+});
+test('Chinese model settings explain presets, editing tools and translated options without changing request values',async()=>{
+  const app=harness(()=>cfg,'zh'),page=settingsView(app);page();await tick();const row=editProvider(app,page);
+  click(row,'添加模型');enter(idInputZh(),'gpt-image-2.6-flare');
+  function idInputZh(){return nodes(row(),'input').find(input=>input.props['aria-label']==='模型 ID 1');}
+  assert.equal(selectField(row(),'模型鉴权'),undefined);
+  const presets=nodes(row(),'details').find(section=>btn(section,'另存为预设'));
+  assert.match(nodes(presets,'summary')[0].children[0],/复制模型设置/);
+  const hint=label=>nodes(row(),'tooltip').find(tip=>nodes(tip,'checkbox').some(box=>box.props.label===label));
+  for(const label of ['自定义尺寸','自定义比例','遮罩','标注层','压缩'])assert.ok(hint(label).props.portal);
+  assert.match(hint('遮罩').props.label,/修改区域/);
+  assert.match(hint('压缩').props.label,/JPEG.*WebP/);
+  nodes(row(),'checkbox').find(box=>box.props.label==='jpeg').props.onChange(false);
+  nodes(row(),'checkbox').find(box=>box.props.label==='webp').props.onChange(false);
+  assert.equal(nodes(hint('压缩'),'checkbox')[0].props.disabled,true);
+  assert.equal(nodes(hint('压缩'),'span')[0].props.tabIndex,0);
+  const background=selectField(row(),'背景');
+  assert.equal(nodes(background,'option').find(n=>n.props.value==='transparent').children[0],'透明');
+  enter(background,'transparent');assert.equal(dataOf(page).models[0].defaults.background,'transparent');
+});
+test('discovery lists exact IDs and prefills an editable display name on addition',async()=>{
+  const id='gpt-image-2.6';
+  const app=harness((path,body)=>path.endsWith('models')?{models:[id]}:body||cfg),page=settingsView(app);
+  page();await tick();const row=editProvider(app,page);
+  await click(row,'Fetch available models');
+  const candidate=nodes(modalOf(row),'span').find(n=>n.props.className==='imn-ms-candidateId');
+  assert.equal(candidate.children[0],id);
+  btn(modalOf(row).props.footer,'Update list').props.onClick();
+  const label=nodes(row(),'span').find(n=>n.props.className==='imn-ms-modelSummaryId');
+  assert.equal(label.children[0],id);
+  nodes(row(),'div').find(n=>n.props.className==='imn-ms-modelSummary').props.onClick();
+  assert.equal(idInput(row()).props.value,id);
+  const name=nodes(row(),'input').find(n=>n.props['aria-label']==='Display name 1');
+  assert.equal(name.props.value,'GPT-Image-2.6');assert.equal(name.props.readOnly,false);
+  await click(row,'Apply');const saved=app.calls.at(-1).body.connections[0].models[0];
+  assert.equal(saved.id,id);assert.equal(saved.name,'GPT-Image-2.6');
+});
+test('changing a picker setting does not rename a legacy model',async()=>{
+  const original={id:'gpt-image-2.6',resolutions:[1024],resolutionEnabled:true};
+  const data={...cfg,connections:[{...cfg.connections[0],models:[original]}]};
+  const app=harness((_,body)=>body||data),page=settingsView(app);page();await tick();const row=editProvider(app,page);
+  nodes(row(),'div').find(n=>n.props.className==='imn-ms-modelSummary').props.onClick();
+  assert.equal(nodes(row(),'input').find(n=>n.props['aria-label']==='Display name 1').props.value,'GPT-Image-2.6');
+  nodes(row(),'switch')[0].props.onChange(false);
+  await click(row,'Apply');const saved=app.calls.at(-1).body.connections[0].models[0];
+  assert.equal(saved.showResolution,false);assert.equal(saved.name,undefined);
+});
+test('manual IDs update the default display name but leave custom names alone',async()=>{
+  const app=harness((_,body)=>body||cfg),page=settingsView(app);page();await tick();const row=editProvider(app,page);
+  click(row,'Add model');enter(idInput(row()),'gpt-image-2.6');
+  const name=()=>nodes(row(),'input').find(n=>n.props['aria-label']==='Display name 1');
+  assert.equal(name().props.value,'GPT-Image-2.6');
+  enter(idInput(row()),'gpt_image_2.6_flare');assert.equal(name().props.value,'GPT-Image-2.6-Flare');
+  enter(name(),'my custom NAME');enter(idInput(row()),'grok-imagine-video-1.5');
+  assert.equal(name().props.value,'my custom NAME');
+  enter(name(),'');assert.equal(name().props.value,'');enter(name(),'My video');
+  findButton(row(),'Model options 1').props.onClick({currentTarget:{focus(){}}});
+  const label=nodes(row(),'span').find(n=>n.props.className==='imn-ms-modelSummaryId');
+  assert.equal(label.children[0],'grok-imagine-video-1.5');assert.equal(label.props.title,'grok-imagine-video-1.5');
+  assert.equal(nodes(row(),'span').find(n=>n.props.className==='imn-ms-modelSummaryName').children[0],'My video');
+  await click(row,'Apply');const saved=app.calls.at(-1).body.connections[0].models[0];
+  assert.equal(saved.id,'grok-imagine-video-1.5');assert.equal(saved.name,'My video');
 });
 test('creation uses its own footer; deletion asks first and never submits draft secrets',async()=>{
   const app=harness((p,b)=>b||keyed),page=settingsView(app);page();await tick();click(page,'Add provider');
@@ -677,4 +939,42 @@ test('creation uses its own footer; deletion asks first and never submits draft 
   click(row,'Delete');assert.equal(app.calls.length,1);
   const footer=nodes(page(),'dialog')[0].props.footer;await btn(footer,'Delete C').props.onClick();
   assert.deepEqual(app.calls.at(-1).body.connections,[]);assert.equal(connectionOf(page()),undefined);
+});
+
+test('MP4 without a poster still opens a native player and downloads the original',()=>{
+  const app=harness(noRequest),file={name:'movie.mp4',attachmentId:'video/1'};
+  const render=renderTool(app,'imagen_generate',asCall({task_id:'movie',status:'completed',images:[],media:[{kind:'video',file}]}));
+  assert.equal(summaryOf(app,render()),'Completed · 1 video');
+  const tile=child(app,render(),'Tile');
+  assert.equal(nodes(tile,'img').length,0);
+  nodes(tile,'button')[0].props.onClick(opener);
+  const viewer=child(app,render(),'Viewer'),video=nodes(viewer,'video')[0].props;
+  assert.equal(video.controls,true);assert.equal(video.playsInline,true);
+  assert.equal(video.src,'./api/imagen/media?session=s+1&id=movie&attachment=video%2F1');
+  assert.equal(nodes(viewer,'a')[0].props.href,video.src+'&download=1');
+});
+
+test('missing previews never move an adjacent SVG preview or embed an original',()=>{
+  const app=harness(noRequest),preview={attachmentId:'png'};
+  const media=[{kind:'image',file:{name:'first.png',attachmentId:'first'}},
+    {kind:'svg',file:{name:'art.svg',attachmentId:'original'},preview}];
+  const render=renderTool(app,'imagen_generate',asCall({task_id:'still',status:'completed',images:[preview],media}));
+  const [first,second]=nodes(render(),'li').map(li=>child(app,li,'Tile'));
+  assert.equal(nodes(first,'img').length,0);
+  nodes(second,'button')[0].props.onClick(opener);
+  const viewer=child(app,render(),'Viewer');
+  assert.match(nodes(viewer,'img')[0].props.src,/\/image\?.*attachment=png$/);
+  assert.match(nodes(viewer,'a')[0].props.href,/\/media\?.*attachment=original&download=1$/);
+  assert.equal(nodes(viewer,'a')[0].props.download,'art.svg');
+});
+
+test('a composite opens one preview with a separate download for each original layer',()=>{
+  const app=harness(noRequest),media=['base','top'].map(name=>({kind:'layer',file:{attachmentId:name,name:name+'.png'}}));
+  media[0].preview={attachmentId:'composite'};
+  const render=renderTool(app,'imagen_generate',asCall({task_id:'layers',status:'completed',media}));
+  assert.equal(nodes(render(),'li').length,1);
+  nodes(child(app,render(),'Tile'),'button')[0].props.onClick(opener);
+  const viewer=child(app,render(),'Viewer');
+  assert.match(nodes(viewer,'img')[0].props.src,/attachment=composite$/);
+  assert.deepEqual(nodes(viewer,'a').map(link=>link.props.download),['base.png','top.png']);
 });
