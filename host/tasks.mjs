@@ -212,11 +212,14 @@ export async function findTask(ctx, store, sid, id, signal) {
   const history = typeof ctx.get === 'function' ? ctx.get('sessionQuery') : ctx.sessionQuery;
   if (!history) return undefined;
   try {
-    return await history.inspectSession(sid, session => {
-      if (session.id !== sid) return undefined;
-      const task = recoverTask(session.snapshotEvents(session.inheritedEventCount), id, sid);
+    const observation = await history.observeSession(sid, { signal, projectionMode: 'none' });
+    try {
+      if (observation.header.id !== sid) return undefined;
+      const task = recoverTask(observation.events.slice(observation.inheritedEventCount), id, sid);
       return task && { ...task, session_id: sid };
-    }, signal);
+    } finally {
+      observation[Symbol.dispose]();
+    }
   } catch (error) {
     if (error?.code === 'SESSION_QUERY_SESSION_NOT_FOUND') return undefined;
     throw error;

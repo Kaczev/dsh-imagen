@@ -197,11 +197,12 @@ test('later GIF lookups and sampled-frame results cannot shrink or reorder compl
 
 test('single-task lookup uses live data first and excludes fork-inherited events', async () => {
   const store = createTaskStore(), events = [call(), result(), notice()], signal = new AbortController().signal;
-  const snapshots = [], inspections = [];
-  const ctx = { get: key => key === 'sessionQuery' ? { inspectSession(sid, read, abort) {
+  const disposed = [], inspections = [];
+  const ctx = { get: key => key === 'sessionQuery' ? { observeSession(sid, { signal: abort, projectionMode }) {
+    assert.equal(projectionMode, 'none');
     inspections.push([sid, abort]);
     if (sid === 'missing') throw Object.assign(Error('not found'), { code: 'SESSION_QUERY_SESSION_NOT_FOUND' });
-    return read({ id: sid, inheritedEventCount: 2, snapshotEvents(start) { snapshots.push(start); return events.slice(start); } });
+    return { header: { id: sid }, inheritedEventCount: 2, events, [Symbol.dispose]() { disposed.push(sid); } };
   } } : undefined };
   store.create('live', { task_id: 't', status: 'running' });
   assert.equal((await findTask(ctx, store, 'live', 't', signal)).status, 'running');
@@ -212,7 +213,7 @@ test('single-task lookup uses live data first and excludes fork-inherited events
   assert.deepEqual(projectTask(restored).animations, animations);
   assert.equal(await findTask(ctx, store, 'missing', 't', signal), undefined);
   assert.deepEqual(inspections, [['fork', signal], ['s', signal], ['missing', signal]]);
-  assert.deepEqual(snapshots, [2, 2]);
+  assert.deepEqual(disposed, ['fork', 's']);
   await assert.rejects(findTask(ctx, store, 's', 't', AbortSignal.abort()), { name: 'AbortError' });
 });
 
@@ -236,9 +237,9 @@ test('animation route streams original chunks only for completed task attachment
   const ctx = {
     connection: { fetch: { register(route) { routes.set(route.path, route.fetch); return () => routes.delete(route.path); } } },
     logger: { warn(...args) { assert.fail(args.join(' ')); } },
-    get: key => key === 'sessionQuery' ? { inspectSession(sid, read, signal) {
+    get: key => key === 'sessionQuery' ? { observeSession(sid, { signal }) {
       inspections.push([sid, signal]);
-      return read({ id: sid, inheritedEventCount: 0, snapshotEvents: () => sid === 's' ? [notice()] : [] });
+      return { header: { id: sid }, inheritedEventCount: 0, events: sid === 's' ? [notice()] : [], [Symbol.dispose]() {} };
     } } : undefined,
     attachments: {
       async *readFileStream(ref, signal) { reads.push([ref, signal]); yield* chunks; },
@@ -293,10 +294,10 @@ test('image route resolves durable static bytes and never reads an attachment ou
   const ctx = {
     connection: { fetch: { register(route) { routes.set(route.path, route.fetch); return () => routes.delete(route.path); } } },
     logger: { warn(...args) { assert.fail(args.join(' ')); } },
-    get: key => key === 'sessionQuery' ? { inspectSession(sid, read, signal) {
+    get: key => key === 'sessionQuery' ? { observeSession(sid, { signal }) {
       inspections.push([sid, signal]);
       if (sid === 'missing') throw Object.assign(Error('not found'), { code: 'SESSION_QUERY_SESSION_NOT_FOUND' });
-      return read({ id: sid, inheritedEventCount: sid === 'fork' ? 1 : 0, snapshotEvents: start => sid === 'wrong' ? [] : events.slice(start) });
+      return { header: { id: sid }, inheritedEventCount: sid === 'fork' ? 1 : 0, events: sid === 'wrong' ? [] : events, [Symbol.dispose]() {} };
     } } : undefined,
     attachments: { async readImage(ref, signal) { reads.push([ref, signal]); return { data: bytes }; } },
   };
