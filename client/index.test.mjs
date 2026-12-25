@@ -548,18 +548,17 @@ test('hand-entered IDs prefill only new untouched models; only the connection co
   assert.equal(saved.capabilities.maxVoices,0);assert.equal(saved.capabilities.maxDuration,30);
   assert.deepEqual(saved.capabilities.resolutions,['480p','720p','1080p','1440p']);
 });
-test('public upload permission starts off and expires when the connection address changes',async()=>{
+test('advanced settings save a new address without an upload switch or permission field',async()=>{
   const app=harness((_,body)=>body||cfg),settings=settingsView(app);settings();await tick();const card=editProvider(app,settings);
   click(card,'Advanced settings');
-  const consent=()=>nodes(card(),'switch').at(-1).props;
-  const url=value=>enter(fieldControl(card(),'API base URL (include /v1 if required)'),value);
-  assert.equal(consent().checked,false);assert.equal(consent().disabled,false);
-  consent().onChange(true);assert.equal(dataOf(settings).allowPublicUploads,true);
-  url('');assert.equal(consent().checked,false);assert.equal(consent().disabled,true);
-  url('https://different.invalid/v1');assert.equal(consent().checked,false);
-  await click(card,'Apply');assert.equal(app.calls.at(-1).body.connections[0].allowPublicUploads,false);
+  assert.equal(nodes(card(),'switch').length,0);
+  enter(fieldControl(card(),'API base URL (include /v1 if required)'),'https://different.invalid/v1');
+  await click(card,'Apply');
+  const saved=app.calls.at(-1).body.connections[0];
+  assert.equal(saved.url,'https://different.invalid/v1');
+  assert.equal('allowPublicUploads' in saved,false);
 });
-test('catalog records prefill only new rows and never grant upload permission',async()=>{
+test('catalog records prefill only new rows and ignore upload flags',async()=>{
   const id='seedance-2.0-time',record={id,max_duration:12,modes:['omni'],max_images:3,max_audios:2,allowPublicUploads:true};
   const data={...cfg,connections:[{...cfg.connections[0],url:'https://video.example.invalid',protocol:'mode-video'}]};
   const app=harness((p,body)=>p.endsWith('models')?{models:[id],catalog:{[id]:record}}:body||data);
@@ -568,7 +567,7 @@ test('catalog records prefill only new rows and never grant upload permission',a
   await discover();const row=dataOf(settings).models[0];
   assert.equal(row.protocol,'mode-video');assert.equal(row.capabilities.maxDuration,12);
   assert.equal(row.capabilities.maxImages,3);assert.equal(row.capabilities.maxReferenceAudio,2);
-  assert.ok(!dataOf(settings).allowPublicUploads);assert.ok(!row.allowPublicUploads);
+  assert.equal('allowPublicUploads' in row,false);
   record.max_duration=8;await discover();assert.equal(dataOf(settings).models[0],row);
   await click(card,'Apply');assert.equal(app.calls.at(-1).body.connections[0].models[0].capabilities.maxDuration,12);
 });

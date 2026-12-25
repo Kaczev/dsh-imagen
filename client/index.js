@@ -937,7 +937,7 @@ function customProtocolEditor(row,change){
       route('submit',t('提交','Submit'),config.submit.method,config.submit.path),
       image?h(ui.Checkbox,{label:t('轮询任务','Poll for results'),checked:!!config.poll,disabled:!!draft.error,onChange:togglePoll}):
         h('div',{className:ms('modelReasoningLabel')},h(ui.Checkbox,{label:t('自动选择创作模式','Infer creation mode'),checked:!!config.mode,onChange:mode=>commit({...config,mode},draft)}),
-          mediaHelp(t('根据素材设置 mode。上传本地素材还须在连接的高级设置中允许生成公网链接。','Set mode from the inputs. Local uploads also require permission in the connection’s advanced settings.'))),
+          mediaHelp(t('根据素材设置 mode。此协议需要公网素材链接时，会自动上传本地素材到当前 HTTPS 服务商。','Set mode from the inputs. When this protocol needs public media URLs, local inputs are uploaded to the configured HTTPS provider.'))),
       config.poll&&route('poll',t('轮询','Poll'),config.poll.method,config.poll.path),
       h('label',{className:ms('modelField')},h('span',{className:ms('modelFieldLabel')},t('请求 JSON 映射','Request JSON mapping')),
         h('textarea',{className:ms('input','customProtocolJson'),rows:7,spellCheck:false,value:draft.requestText,onChange:e=>updateJSON('request',e.target.value),'aria-label':t('请求 JSON 映射','Request JSON mapping')})),
@@ -1457,8 +1457,6 @@ function mediaEditor(row,update,position,media){
       }
       const media={c,protocol,presets,connections,savePresets,dialog,openDialog,update};
       const proposed=catalog?pickerState(catalog,c.models,({id,record})=>newModel(id,protocol,chosenPreset(media,catalog.preset),record)):null;
-      const uploads=t('允许上传素材并生成公网链接','Allow uploads to public URLs');
-      const uploadHelp=t('仅在接口要求时，把本地素材上传到此服务商。任何拿到链接的人都可能查看素材。更改地址后需重新开启。','Upload local media to this provider only when required. Anyone with the link may view it. Changing the URL resets this permission.');
       const fold=(label,open,change)=>h('button',{type:'button',className:ms('foldToggle'),'aria-expanded':open,onClick:()=>change(!open)},label,h(open?ui.IconChevronDownOutlineRegular:ui.IconChevronRightOutlineRegular,{size:14}));
       function submit(event){
         if(error)return focusInvalid(event,editor);
@@ -1485,13 +1483,11 @@ function mediaEditor(row,update,position,media){
               dialog&&presetDialog(media))),
           h('section',{className:ms('modelCatalog')},h('div',{className:ms('modelListHead')},fold(t('高级设置','Advanced settings'),advanced,setAdvanced)),
             advanced&&h(R.Fragment,null,field(t('提供商显示名称','Provider display name'),c.name,name=>update({name})),
-              field(t('API 基础地址（按服务商要求填写 /v1）','API base URL (include /v1 if required)'),c.url,url=>update({url,...c.allowPublicUploads&&url!==c.url&&{allowPublicUploads:false}}),{placeholder:'https://api.example.com/v1','aria-invalid':!!urlError}),
+              field(t('API 基础地址（按服务商要求填写 /v1）','API base URL (include /v1 if required)'),c.url,url=>update({url}),{placeholder:'https://api.example.com/v1','aria-invalid':!!urlError}),
               urlError&&h('p',{className:ms('error')},urlError),
               h('div',{className:ms('mediaGrid')},
                 mediaSelect(t('默认协议','Default protocol'),protocol,protocolOptions,protocol=>update({protocol})),
-                mediaSelect(t('鉴权方式','Authentication'),auth,authOptions,auth=>update({auth}))),
-              h('div',{className:ms('modelReasoningHead')},h('span',{className:ms('modelFieldLabel','modelReasoningLabel')},uploads,mediaHelp(uploadHelp)),
-                h(ui.Switch,{label:uploads,checked:!!c.allowPublicUploads,disabled:!target,onChange:allowPublicUploads=>update({allowPublicUploads})})))),
+                mediaSelect(t('鉴权方式','Authentication'),auth,authOptions,auth=>update({auth}))))),
           editorFooter({...actions,submit,hint})));
     }
     function Settings(){

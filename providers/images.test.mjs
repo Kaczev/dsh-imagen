@@ -327,7 +327,7 @@ const mappedSelection = (protocol,overrides = {}) => ({kind:'api',url,apiKey,mod
   capabilities:{outputTypes:['image'],maxImages:2,maxCount:4,resolutions:['1k','1536x1024'],ratios:['16:9'],
     seed:true,negativePrompt:true,strength:true,quality:['high'],format:['png']},...overrides});
 
-test('prediction edits require opt-in for temporary media URLs, checkpoint before polling and resume without uploading', async t => {
+test('prediction edits upload required local media, checkpoint before polling and resume without uploading', async t => {
   const modelId = 'google/nano-banana-2/edit', base = 'https://prediction.invalid/api/v1';
   const s = mappedSelection('prediction-image',{url:'https://prediction.invalid/',modelId,
     capabilities:{...profileFor(modelId).capabilities,maxImages:14,requireImages:true,inlineImages:false},
@@ -348,14 +348,12 @@ test('prediction edits require opt-in for temporary media URLs, checkpoint befor
     if (uri.endsWith('/generateImage')) assert.deepEqual(JSON.parse(init.body),{model:modelId,prompt:'edit',images:[temp],resolution:'1k',seed:0,enable_web_search:false});
     return replies.shift();
   });
-  await assert.rejects(generate(s,a,{},mockAttachments()),/permission/);
-  s.allowPublicUploads = true;
   await assert.rejects(generate({...s,url:'http://local.invalid'},a,{},mockAttachments()),/HTTPS/);
   await assert.rejects(generate(s,{prompt:'no input'},{},mockAttachments()),/reference image/);
   assert.equal(fetch.mock.callCount(),0);
   const saved = await generate(s,a,{pollMs:0,onSubmitted:id => events.push(id)},mockAttachments());
   assert.deepEqual(saved.media[0].file.data,source);
-  await generate({...s,allowPublicUploads:false},{},{resume:'job'},mockAttachments());
+  await generate(s,{},{resume:'job'},mockAttachments());
   const poll = `${base}/model/prediction/job`;
   assert.deepEqual(events,[`${base}/model/uploadMedia`,`${base}/model/generateImage`,'job',poll,poll,asset,poll]);
 });

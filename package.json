@@ -1,6 +1,6 @@
 {
   "name": "@kaczev/dsh-imagen",
-  "version": "1.7.0",
+  "version": "1.7.1",
   "description": "Generate images, GIFs, SVGs and video with OpenAI, Gemini, Grok or configured ComfyUI workflows.",
   "license": "MIT",
   "repository": {

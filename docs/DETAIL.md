@@ -4,9 +4,9 @@ Choose an image model or ComfyUI workflow and a video model beside the conversat
 
 Add the provider’s base URL and API key, then choose the protocol for each model. Imagen supports OpenAI Images, Gemini, Grok, Seedance, MiniMax, HappyWan, mode-based video, prediction and unified APIs. For custom JSON APIs, map request and result fields, and add polling for asynchronous jobs. Video results need a direct MP4 URL.
 
-Known model IDs prefill new entries only. To change an existing model, expand its row, apply a preset, review defaults and save the provider. Copy or export a preset to reuse its protocol, limits and typed parameters without credentials or upload permission.
+Known model IDs prefill new entries only. To change an existing model, expand its row, apply a preset, review defaults and save the provider. Copy or export a preset to reuse its protocol, limits and typed parameters without credentials.
 
-Some providers require public links for local media. Enable uploads for that HTTPS connection only if you accept that anyone with a link may see the material. Changing the address resets this permission.
+Protocols that require public media URLs upload local reference material to the configured HTTPS provider automatically. Anyone with the returned temporary link may view that material. Other protocols continue to send supported media inline.
 
 Set quality, complexity, resolution and other defaults per model. The assistant can override them for one request, even when the resolution picker is hidden. Existing image models keep their two-image default. New models default to one output.
 

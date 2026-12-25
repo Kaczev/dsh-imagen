@@ -40,9 +40,8 @@ async function dataUrl(ref, read) {
 
 export async function uploadPredictionMedia(s, input, signal, headers) {
   signal?.throwIfAborted();
-  if (s.allowPublicUploads !== true) throw Error('This model requires permission to upload media for a temporary public URL.');
   const base = new URL(s.url);
-  if (base.protocol !== 'https:' || base.username || base.password || base.search || base.hash) throw Error('Media uploads require an HTTPS provider base URL.');
+  if (base.protocol !== 'https:' || base.username || base.password || base.search || base.hash) throw Error('Media uploads require a clean HTTPS provider base URL.');
   let path = base.pathname.replace(/\/+$/, '');
   if (!path) path = '/api/v1';
   base.pathname = `${path}/model/uploadMedia`;

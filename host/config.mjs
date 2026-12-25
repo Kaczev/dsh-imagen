@@ -70,7 +70,6 @@ export const Config = Schema.object({
   connections: Schema.array(Schema.object({
     id: Schema.string().pattern(/^[a-z0-9][a-z0-9-]{0,63}$/),
     name: Schema.string(), url: Schema.string(), protocol:Schema.union(protocols), auth:Schema.union(authModes),
-    allowPublicUploads:Schema.boolean(),
     models: Schema.array(Schema.object({
       id: Schema.string(), name: Schema.string(), ...profileSchema, showResolution:Schema.boolean(),
       resolutions: Schema.array(pixelOrTier).default([1024]), ratios: Schema.array(Schema.string()),
@@ -127,8 +126,7 @@ export function validateConfig(input) {
       // Older Imagen versions materialized the ID as the default display name.
       return { id, ...(name && name !== id && {name}), resolutions, ratios, outputTypes: outputTypes.filter(type => outputs.includes(type)), resolutionEnabled: model.resolutionEnabled !== false, supportsImages: model.supportsImages === true };
     });
-    return { id: item.id, name: item.name, url, ...(item.protocol && {protocol:item.protocol}),...(item.auth && {auth:item.auth}),
-      ...(item.allowPublicUploads===true && {allowPublicUploads:true}),models };
+    return { id: item.id, name: item.name, url, ...(item.protocol && {protocol:item.protocol}),...(item.auth && {auth:item.auth}),models };
   });
   const workflows = (input.workflows || []).map(item => {
     if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(item.id || '') || typeof item.name !== 'string') throw Error('Each workflow needs a valid id and name.');
@@ -300,7 +298,6 @@ export function createConfiguration(ctx, initial, onChange = () => {}, onWorkflo
       const modelId = modelParts.join(':');
       const model = connection.models.find(row => row.id === modelId);
       return { ...choice,...resolveProfile(model,connection.protocol), legacy:!model.protocol,auth:connection.auth||'bearer',
-        ...(connection.allowPublicUploads===true && {allowPublicUploads:true}),
         url: connection.url, connectionId, background: config.background, modelId, resolution: state.resolution||undefined };
     }
     const workflow = config.workflows.find(row => `comfy:${row.id}` === choice.id);

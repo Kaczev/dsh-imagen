@@ -132,7 +132,7 @@ export function mediaUrl(value) {
 
 async function publicUpload(s,data,type,signal) {
   const base=new URL(s.url);
-  if (s.allowPublicUploads!==true||base.protocol!=='https:'||base.username||base.password) throw Error('Public uploads require an authorized HTTPS connection.');
+  if (base.protocol!=='https:'||base.username||base.password||base.search||base.hash) throw Error('Public uploads require a clean HTTPS provider connection.');
   const target=new URL('/api/v1/uploads',base.origin);
   const form=new FormData(), ext=type.split('/')[1].replace('mpeg','mp3').replace('quicktime','mov');
   form.append('file',new Blob([data],{type}),'media.'+ext);
@@ -178,7 +178,6 @@ export async function videoBody(s,a,mapping,voices,attachments,signal) {
       if (kind==='image'&&!['image/jpeg','image/webp','image/png'].includes(type)) throw Error('Video inputs must be JPEG, WebP or PNG.');
       if (!type?.startsWith(kind+'/')||!/^\w+\/[\w.+-]+$/.test(type)) throw Error(`Expected a ${kind} input.`);
       const needsUpload=publicMode||s.protocol==='prediction-video'&&kind!=='image';
-      if (needsUpload&&s.allowPublicUploads!==true) throw Error('Enable public uploads for this connection before using local media.');
       const data=ref.data??(kind==='image'?(await attachments.readImage(ref,signal)).data:await readBoundedBytes(attachments.readFileStream(ref,signal),remaining,signal,'Video input'));
       remaining-=data.byteLength;
       if (!data.byteLength||remaining<0 || (s.protocol==='minimax'||s.protocol==='happywan') && data.byteLength>30*1024*1024) throw Error('Video inputs exceed the request byte limit.');

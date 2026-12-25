@@ -213,7 +213,7 @@ test('mode video maps text, references and pinned media separately, without send
   const base={model:modes.modelId,prompt:'wind',duration:2,ratio:'16:9',resolution:'768p'};
   assert.deepEqual(f.requests[0].body,{...base,mode:'text_to_video'});
   assert.equal(f.requests[0].url,s.url+'/v1/videos/generations');
-  const model={...modes,allowPublicUploads:true};
+  const model={...modes};
   await f.run({prompt:'wind',duration:2,images:[image]},{},model);
   assert.equal(f.requests[3].url,s.url+'/api/v1/uploads');
   assert.equal(f.requests[3].redirect,'error');assert.equal(f.requests[3].headers.Authorization,'Bearer private-token');
@@ -226,13 +226,12 @@ test('mode video maps text, references and pinned media separately, without send
   assert.equal(f.requests[14].headers,undefined);
 });
 
-test('mode upload is opt-in and rejects unsafe URLs, conflicting modes and HTTP 202 failures without replay',async t=>{
+test('mode upload is automatic and rejects unsafe URLs, conflicting modes and HTTP 202 failures without replay',async t=>{
   const f=setup(t,[{url:'http://unsafe.invalid/'},new Response(null,{status:307}),Response.json({task_id:'bad',status:'failed'},{status:202})]);
-  const model={...modes,allowPublicUploads:true};
+  const model={...modes};
   for(const args of [{first_frame:image,images:[image]},{last_frame:image},{videos:['http://unsafe.invalid']},{videos:[cdn],images:Array(9).fill(image),reference_audio:Array(3).fill(audioUrl)}]) {
     await assert.rejects(f.run({prompt:'x',...args},{},model));
   }
-  await assert.rejects(f.run({prompt:'x',images:[image]},{},modes),/public uploads/i);
   await assert.rejects(f.run({prompt:'x',images:[image]},{},{...model,url:'http://unsafe.invalid'}),/HTTPS/);
   assert.deepEqual(f.requests,[]);
   for(let i=0;i<2;i++)await assert.rejects(f.run({prompt:'x',images:[image]},{},model),/upload failed/i);
@@ -273,7 +272,7 @@ test('unified video sends typed attachments, distinguishes frames, and resumes w
 test('custom mode validates extensions and all media before uploading; optional fields can stay unmapped',async t=>{
   const url='https://cdn.invalid/still.png';
   const f=setup(t,[{url},{data:{job:'job'}},{data:{stage:'READY',mp4:cdn}},new Response(clip)]);
-  const model={...modes,protocol:'custom',allowPublicUploads:true,videoProtocolConfig:{...customMapping,mode:true,request:{model:'name',prompt:'text',images:'refs',videos:'clips'}},
+  const model={...modes,protocol:'custom',videoProtocolConfig:{...customMapping,mode:true,request:{model:'name',prompt:'text',images:'refs',videos:'clips'}},
     extensions:[{name:'camera_lock',type:'boolean',default:false,path:'extra.lock',description:'Lock the camera.'}]};
   await assert.rejects(f.run({prompt:'x',images:[image],camera_lock:1},{},model),/camera_lock/);
   await assert.rejects(f.run({prompt:'x',images:[image],videos:[{data:Buffer.from('x'),mediaType:'image/png'}]},{},model),/video input/);
@@ -282,13 +281,11 @@ test('custom mode validates extensions and all media before uploading; optional 
   assert.deepEqual(f.requests[1].body,{name:model.modelId,text:'wind',refs:[url],mode:'image_to_video',extra:{lock:false}});
 });
 
-test('prediction video keeps typed references, uploads only local clips after opt-in, and omits download credentials',async t=>{
+test('prediction video uploads typed local clips and audio references automatically, and omits download credentials',async t=>{
   const f=setup(t,[{data:{url:cdn}},{url:audioUrl},{data:{id:'job'}},{data:{status:'completed',outputs:[cdn]}},new Response(clip)]);
   const model={...modes,protocol:'prediction-video',url:s.url+'/proxy/v1',capabilities:{...modes.capabilities,seed:true}};
   const args={prompt:'wind',images:[image],videos:[{attachmentId:'vid',mediaType:'video/mp4'}],reference_audio:[{mediaType:'audio/mpeg',data:Buffer.from('ref')}],aspect_ratio:'1:1',seed:0};
-  await assert.rejects(f.run(args,{},model),/public uploads/);
-  assert.deepEqual(f.requests,[]);
-  await f.run(args,{},{...model,allowPublicUploads:true});
+  await f.run(args,{},model);
   assert.deepEqual(f.requests.slice(0,2).map(r=>r.url),Array(2).fill(model.url+'/model/uploadMedia'));
   assert.equal(await f.requests[0].body.get('file').text(),'vid');
   assert.equal(await f.requests[1].body.get('file').text(),'ref');

@@ -135,7 +135,7 @@ function customProtocolEditor(row,change){
       route('submit',t('提交','Submit'),config.submit.method,config.submit.path),
       image?h(ui.Checkbox,{label:t('轮询任务','Poll for results'),checked:!!config.poll,disabled:!!draft.error,onChange:togglePoll}):
         h('div',{className:ms('modelReasoningLabel')},h(ui.Checkbox,{label:t('自动选择创作模式','Infer creation mode'),checked:!!config.mode,onChange:mode=>commit({...config,mode},draft)}),
-          mediaHelp(t('根据素材设置 mode。上传本地素材还须在连接的高级设置中允许生成公网链接。','Set mode from the inputs. Local uploads also require permission in the connection’s advanced settings.'))),
+          mediaHelp(t('根据素材设置 mode。此协议需要公网素材链接时，会自动上传本地素材到当前 HTTPS 服务商。','Set mode from the inputs. When this protocol needs public media URLs, local inputs are uploaded to the configured HTTPS provider.'))),
       config.poll&&route('poll',t('轮询','Poll'),config.poll.method,config.poll.path),
       h('label',{className:ms('modelField')},h('span',{className:ms('modelFieldLabel')},t('请求 JSON 映射','Request JSON mapping')),
         h('textarea',{className:ms('input','customProtocolJson'),rows:7,spellCheck:false,value:draft.requestText,onChange:e=>updateJSON('request',e.target.value),'aria-label':t('请求 JSON 映射','Request JSON mapping')})),

@@ -43,15 +43,16 @@ test('all profiles survive schema validation and a round trip, including legacy 
   }
 });
 
-test('copies keep media intent and typed fields across hosts, but never copy upload consent',async()=>{
+test('legacy upload fields are ignored while model intent and typed fields remain intact',async()=>{
   const preset={...profileFor('minimax-h3-time'),extensions:[{name:'motion_scale',description:'Motion intensity.',type:'number',path:'controls.motion',min:0,max:1,default:0}]};
   const start=raw=>validateConfig(typeof Config==='function'?Config(structuredClone(raw)).get():raw);
   const input={mediaPresets:[{...preset,name:'Clip',allowPublicUploads:true}],connections:['one','two'].map(id=>({id,name:id,url:`https://${id}.invalid/v1`,allowPublicUploads:id==='one',models:[{id:'alias',...preset}]}))};
   const saved=start(input);assert.deepEqual(start(saved),saved);
   assert.equal(saved.mediaPresets[0].allowPublicUploads,undefined);
+  assert.ok(saved.connections.every(connection=>connection.allowPublicUploads===undefined));
   for(const id of ['one','two']){
     const s=createConfiguration({}, {...saved,lastSelection:{id:`api:${id}:alias`}}).getSelection('s');
-    assert.equal(!!s.allowPublicUploads,id==='one');assert.equal(s.protocol,'mode-video');
+    assert.equal('allowPublicUploads' in s,false);assert.equal(s.protocol,'mode-video');
     const fields=mediaParameters(s);assert.ok(fields.images&&fields.first_frame&&fields.last_frame&&!fields.mode);
     assert.equal(prepareMedia(s,{prompt:'hello'},fields).motion_scale,0);
     assert.throws(()=>prepareMedia(s,{prompt:'hello',motion_scale:2},fields));
