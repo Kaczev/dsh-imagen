@@ -2,13 +2,129 @@
 window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
   const R=require('react'), h=R.createElement, {createPortal}=require('react-dom');
   const pkg='@kaczev/dsh-imagen', base='./api/imagen/';
-  const {PROFILES,profileFor,resolveProfile,normalizeProfile,defaultResolution,defaultRatio}=(()=>{
+  const {PROFILES,profileFor,profileFromCatalog,resolveProfile,normalizeProfile,defaultResolution,defaultRatio}=(()=>{
 // Shared verbatim with the settings client. Protocols own wire constraints;
 // profiles are editable data, not a list of supported model identifiers.
 const mediaRatios = ['1:1','4:3','3:4','3:2','2:3','16:9','9:16','21:9'];
 const basicCaps = {outputTypes:['image'],resolutions:[1024],ratios:mediaRatios,customSize:true,customRatio:true,maxCount:4,maxImages:16};
 const grokCaps = {outputTypes:['image'],resolutions:['1k','1.5k','2k'],ratios:[...mediaRatios,'9:19.5','19.5:9','9:20','20:9','1:2','2:1','5:2','auto'],quality:['low','medium'],maxCount:10,maxImages:5,async:true};
 const backgroundModes = ['auto','opaque','transparent'];
+const videoCaps = {outputTypes:['video'],resolutions:['480p','720p','1080p'],referenceResolutions:['480p','720p'],ratios:[...mediaRatios,'5:2'],
+  maxImages:14,minDuration:1,maxDuration:15,firstFrame:true,lastFrame:true,maxKeyframes:4,audio:true,maxVoices:3,customVoices:false};
+const videoMapping = {
+  submit:{method:'POST',path:'/videos/generations'},poll:{method:'GET',path:'/videos/{task_id}'},
+  request:{model:'model',prompt:'prompt',duration:'duration',resolution:'resolution',aspect_ratio:'aspect_ratio',audio:'generate_audio',first_frame:'image',last_frame:'last_frame',images:'reference_images'},
+  response:{id:'request_id',status:'status',url:'video.url',progress:'progress',moderated:'respect_moderation',successValue:'done',failedValues:['failed'],pendingValues:['pending']},
+};
+const imageMapping={submit:{method:'POST',path:'/images/generations'},
+  request:{model:'model',prompt:'prompt',images:'images',resolution:'resolution',aspect_ratio:'aspect_ratio',count:'n'},response:{url:'data.0.url'}};
+const extraVideoFields=['content','keyframes','voices','videos','reference_audio','source_video','shots','fps','seed','negative_prompt'];
+const extraImageFields=['negative_prompt','seed','strength','format','quality','mask','background'];
+const mappedProtocols=['mode-video','custom','custom-image','prediction-video','prediction-image','unified-video','unified-image'];
+const videoModes=['text_to_video','image_to_video','first_last_frame','omni'];
+const unsafeField=/^(?:__proto__|constructor|prototype|toString|valueOf|hasOwnProperty|api_?key|authorization|headers|token|callback_?url|webhook|credentials|billing_hold_id)$/i;
+function fieldPath(path) {
+  if (typeof path!=='string'||path.length>128||!/^[\w-]+(?:\.[\w-]+){0,7}$/.test(path)||path.split('.').some(k=>unsafeField.test(k))) throw Error('Invalid custom video field path.');
+  return path;
+}
+function overlapping(a,b){return a===b||a.startsWith(b+'.')||b.startsWith(a+'.');}
+function normalizeVideoMapping(mapping) {return normalizeMapping(mapping,false);}
+function normalizeImageMapping(mapping) {return normalizeMapping(mapping,true);}
+function normalizeMapping(mapping,image) {
+  const {submit,poll,request,response}=mapping??{};
+  function route(spec,query) {
+    const {method,path}=spec??{};
+    const placeholder='{task_id}';
+    if (!(query?['GET','POST']:['POST','PUT','PATCH']).includes(method) || typeof path!=='string' || path.length>256 ||
+        !/^\/[\w-][\w./{}-]*$/.test(path) || path.includes('..') || /[{}]/.test(query?path.replace(placeholder,''):path) || query&&!path.includes(placeholder)) throw Error('Invalid custom video method or path.');
+    return {method,path};
+  }
+  const inputs={},outputs={};
+  const mode=!image && mapping?.mode===true;
+  const allowed=image?imageMapping:videoMapping;
+  for (const [key,path] of Object.entries(request??{})) {
+    if (!Object.hasOwn(allowed.request,key)&&!(image?extraImageFields:extraVideoFields).includes(key)) throw Error('Invalid custom video input.');
+    const target=fieldPath(path);
+    if (Object.values(inputs).some(p=>overlapping(p,target))||mode&&overlapping(target,'mode')) throw Error('Overlapping custom video inputs.');
+    inputs[key]=target;
+  }
+  if (!inputs.model||!(inputs.prompt||inputs.content)) throw Error('Map the model and prompt or content.');
+  if (image&&!poll) return {submit:route(submit,false),request:inputs,response:{url:fieldPath(response?.url)}};
+  for (const key of ['id','status','url','progress','moderated']) {
+    if (['progress','moderated'].includes(key)&&response?.[key]==null) continue;
+    outputs[key]=fieldPath(response?.[key]);
+  }
+  const states=new Set();
+  function state(v) {
+    if (typeof v!=='string'||!v.trim()||v.length>64||states.has(v.toLowerCase())) throw Error('Invalid custom video status.');
+    states.add(v.toLowerCase());return v;
+  }
+  outputs.successValue=state(response.successValue);
+  for (const key of ['pendingValues','failedValues']) {
+    const list=response[key];
+    if (!Array.isArray(list)||!list.length||list.length>16) throw Error('Invalid custom video status list.');
+    outputs[key]=list.map(state);
+  }
+  return {submit:route(submit,false),poll:route(poll,true),request:inputs,response:outputs,...(mode&&{mode:true})};
+}
+const reservedInputs=new Set([...Object.keys(videoMapping.request),...Object.keys(imageMapping.request),...extraVideoFields,...extraImageFields,
+  'type','mode','task','markup','compression','complexity','lora_trigger_word','graph','workflow','model_id','ratio','size','n','sound','generate_audio','output_format',
+  'input_references','frame_images','last_image','end_image','image','video','video_url','multi_prompt','multi_shot','enable_sync_mode','async','response_format','parameters']);
+function checkedValue(d,value) {
+  const valid=d.type==='integer'?Number.isSafeInteger(value):d.type==='number'?Number.isFinite(value):typeof value===d.type;
+  if (!valid||typeof value==='string'&&value.length>4096||value<d.min||value>d.max||d.enum&&!d.enum.includes(value)) throw Error(`Invalid value for ${d.name}.`);
+  return value;
+}
+function normalizeExtensions(list=[],mapping) {
+  if(!Array.isArray(list)||list.length>24)throw Error('Expected up to 24 additional fields.');
+  const paths=Object.values(mapping?.request??{}),names=new Set();
+  return list.map(row=>{
+    const {name,type,description}=row??{};
+    if(typeof name!=='string'||!/^[a-z][a-z\d_]{0,47}$/.test(name)||reservedInputs.has(name)||names.has(name)||unsafeField.test(name)||!['string','integer','boolean','number'].includes(type))throw Error('Invalid or duplicate additional field.');
+    if(typeof description!=='string'||!description.trim()||description.length>180||/[\x00-\x1f]/.test(description))throw Error(`Invalid description for ${name}.`);
+    const path=fieldPath(row.path??name);
+    if(reservedInputs.has(path.split('.')[0])||paths.some(p=>overlapping(p,path))||path.split('.').some(p=>!/^\w/.test(p)||/^\d/.test(p)))throw Error(`Conflicting path for ${name}.`);
+    const d={name,type,path,description:description.trim()};
+    for(const key of ['min','max'])if(row[key]!==undefined){
+      if(!['integer','number'].includes(type))throw Error(`Unexpected bound for ${name}.`);
+      d[key]=checkedValue(d,row[key]);
+    }
+    if(row.enum!==undefined){
+      if(!Array.isArray(row.enum)||!row.enum.length||row.enum.length>64||new Set(row.enum).size!==row.enum.length)throw Error(`Invalid options for ${name}.`);
+      d.enum=row.enum.map(v=>checkedValue(d,v));
+    }
+    if(row.default!==undefined)d.default=checkedValue(d,row.default);
+    names.add(name);paths.push(path);return d;
+  });
+}
+function extensionValues(s,args) {
+  const out={};
+  for(const d of normalizeExtensions(s.extensions,s.videoProtocolConfig??s.imageProtocolConfig)){
+    const value=Object.hasOwn(args,d.name)?args[d.name]:d.default;
+    if(value!==undefined)out[d.name]=checkedValue(d,value);
+  }
+  return out;
+}
+function applyExtensions(body,s,args){
+  const values=extensionValues(s,args);
+  for(const d of s.extensions??[]){
+    if(!Object.hasOwn(values,d.name))continue;
+    const parts=(d.path??d.name).split('.'),key=parts.pop();let node=body;
+    for(const part of parts){
+      if(!Object.hasOwn(node,part))node[part]={};
+      node=node[part];
+      if(!node||typeof node!=='object'||Array.isArray(node))throw Error(`Conflicting path for ${d.name}.`);
+    }
+    if(Object.hasOwn(node,key))throw Error(`Conflicting path for ${d.name}.`);
+    node[key]=values[d.name];
+  }
+  return body;
+}
+const roleCaps={outputTypes:['video'],firstFrame:true,lastFrame:true,maxImages:9,ratios:['16:9','9:16','1:1','4:3','3:4','21:9'],minDuration:4,maxDuration:15};
+const referenceCaps={maxVideos:3,maxReferenceAudio:3};
+const videoExtras={sourceVideo:false,maxShots:0,negativePrompt:false,seed:false,fps:[],promptRequired:false};
+const imageExtras={outputTypes:['image'],maxCount:1,maxImages:0,resolutions:[],ratios:[],format:['png','jpeg','webp'],seed:false,negativePrompt:false,strength:false};
+const modeCaps={...roleCaps,...referenceCaps,modes:videoModes,minDuration:1,resolutions:['768p','1080p'],audio:false,promptRequired:true,frameInput:false,maxReferences:12,maxPromptLength:7000};
 const PROFILES = {
   basic:{protocol:'openai',capabilities:basicCaps,defaults:{count:1}},
   gpt:{protocol:'openai',capabilities:{...basicCaps,outputTypes:['image','gif','svg'],resolutions:[1024,1536,2048],maxCount:10,
@@ -19,16 +135,61 @@ const PROFILES = {
     task:['upscale','layers'],mask:true,background:backgroundModes,complexity:['minimal','medium','high'],format:['png','jpeg'],compression:true},defaults:{}},
   grok:{protocol:'grok-image',capabilities:grokCaps,defaults:{count:1}},
   quality:{protocol:'grok-image',capabilities:{...grokCaps,quality:['low']},defaults:{count:1,quality:'low'}},
-  video:{protocol:'grok-video',capabilities:{outputTypes:['video'],resolutions:['480p','720p','1080p'],referenceResolutions:['480p','720p'],ratios:[...mediaRatios,'5:2'],
-    maxImages:14,minDuration:1,maxDuration:15,firstFrame:true,lastFrame:true,maxKeyframes:4,audio:true,maxVoices:3,customVoices:false},defaults:{}},
+  video:{protocol:'grok-video',capabilities:videoCaps,defaults:{}},
+  seedance:{protocol:'seedance',capabilities:{...roleCaps,...referenceCaps,resolutions:['480p','720p','1080p'],audio:true,maxVoices:3,customVoices:true},defaults:{resolution:'720p'}},
+  minimax:{protocol:'minimax',capabilities:{...roleCaps,...referenceCaps,resolutions:['768P','2K'],audio:true,maxVoices:3,customVoices:true},defaults:{duration:5}},
+  happywan:{protocol:'happywan',capabilities:{...roleCaps,resolutions:['480P','720P','1080P'],maxImages:50,minDuration:2,maxDuration:45,audio:true,maxVoices:10,customVoices:true},defaults:{resolution:'720P'}},
+  custom:{protocol:'custom',capabilities:{...roleCaps,...videoExtras,maxVideos:0,maxReferenceAudio:0,resolutions:['720p','1080p'],minDuration:1,audio:true,maxKeyframes:0,maxVoices:0,customVoices:false},defaults:{},videoProtocolConfig:videoMapping},
+  mode:{protocol:'mode-video',capabilities:modeCaps,defaults:{duration:5,aspect_ratio:'16:9',resolution:'768p'}},
+  predictionVideo:{protocol:'prediction-video',capabilities:{...roleCaps,...videoExtras,maxVideos:0,maxReferenceAudio:0,maxImages:0,resolutions:['720p','1080p'],audio:false,requireFirstFrame:false,requireLastFrame:false},defaults:{duration:5}},
+  predictionImage:{protocol:'prediction-image',capabilities:{...imageExtras,async:true,seed:true,inlineImages:false,requireImages:false,resolutions:['1k','2k','4k'],ratios:mediaRatios},defaults:{count:1}},
+  unifiedVideo:{protocol:'unified-video',capabilities:{...roleCaps,...referenceCaps,resolutions:['720p','1080p'],audio:true,promptRequired:true},defaults:{duration:5}},
+  unifiedImage:{protocol:'unified-image',capabilities:{...imageExtras,maxImages:14,maxCount:4,ratios:mediaRatios},defaults:{count:1}},
+  customImage:{protocol:'custom-image',capabilities:{...imageExtras,maxImages:4,maxCount:4,quality:[],format:[],async:false,mask:false,background:backgroundModes},defaults:{count:1},imageProtocolConfig:imageMapping},
 };
 const mediaKnown = new Map([
   ['gpt-image-2.6','basic'],['gpt-image-2.6-flare','gpt'],['gpt-image-2.6-sunburst','gpt'],['gemini-nano-banana-3','gemini'],
   ['grok-imagine-image-2.0','grok'],['grok-imagine-image-quality','quality'],['grok-imagine-video-1.5','video'],
 ]);
-const mediaProtocols = new Map([['openai','gpt'],['gemini','gemini'],['grok-image','grok'],['grok-video','video']]);
+const mediaProtocols = new Map([['openai','gpt'],['gemini','gemini'],['grok-image','grok'],['grok-video','video'],
+  ['seedance','seedance'],['minimax','minimax'],['happywan','happywan'],['custom','custom'],['mode-video','mode'],['custom-image','customImage'],
+  ['prediction-video','predictionVideo'],['prediction-image','predictionImage'],['unified-video','unifiedVideo'],['unified-image','unifiedImage']]);
+const mediaProtocolNames=[...mediaProtocols.keys()];
 function profileFor(id,protocol='openai') {
+  if(protocol==='openai'||protocol==='mode-video'){
+    if(id==='minimax-h3-time')return structuredClone(PROFILES.mode);
+    if(/^(?:h?seedance|kling|magi)-[\d.]+(?:-[a-z]+)*-(?:time|token)$/.test(id))return profileFromCatalog(id,'mode-video',{});
+  }
+  if(protocol==='openai'||protocol.startsWith('prediction-')){
+    if(/^google\/nano-banana[^/]*\/edit(?:-developer)?$/.test(id))return structuredClone({...PROFILES.predictionImage,capabilities:{...PROFILES.predictionImage.capabilities,maxImages:14,requireImages:true}});
+    if(/^xai\/grok-imagine-image[^/]*\/edit$/.test(id))return structuredClone({...PROFILES.predictionImage,capabilities:{...PROFILES.predictionImage.capabilities,maxImages:5,requireImages:true,inlineImages:true}});
+    if(id==='kwaivgi/kling-v3.0-pro/image-to-video')return structuredClone({...PROFILES.predictionVideo,capabilities:{...PROFILES.predictionVideo.capabilities,minDuration:3,maxShots:6,audio:true,requireFirstFrame:true,resolutions:[],ratios:[]}});
+    if(id==='google/veo3.1-lite/start-end-frame-to-video')return structuredClone({...PROFILES.predictionVideo,capabilities:{...PROFILES.predictionVideo.capabilities,maxDuration:8,requireFirstFrame:true,requireLastFrame:true,ratios:[]},defaults:{duration:8}});
+  }
+  if(protocol==='openai'&&/^doubao-seedance-/.test(id))return structuredClone(PROFILES.seedance);
+  if(protocol==='openai'&&/^minimax[-_/]h3/i.test(id))return structuredClone(PROFILES.minimax);
   return structuredClone(PROFILES[mediaKnown.get(id) ?? (protocol==='openai' ? 'basic' : mediaProtocols.get(protocol) ?? 'basic')]);
+}
+// List metadata may supply limits, never tool text, routes or consent.
+function profileFromCatalog(id,protocol='openai',record){
+  if(!record||typeof record!=='object'||record.id&&record.id!==id||protocol!=='mode-video'&&!(protocol==='openai'&&Array.isArray(record.modes)&&record.modes.some(mode=>videoModes.includes(mode))))return profileFor(id,protocol);
+  const profile=structuredClone(PROFILES.mode),c=profile.capabilities;
+  const kling=id.startsWith('kling-'),magi=id==='magi-2-time';
+  const clamp=(value,fallback,max)=>Number.isSafeInteger(value)&&value>=0&&value<=max?value:fallback;
+  const list=(v,re,base)=>Array.isArray(v)&&v.length>0&&v.length<=64&&v.every(k=>typeof k==='string'&&re.test(k))?[...new Set(v)]:base;
+  c.modes=list(record.modes,/^(text_to_video|first_last_frame|image_to_video|omni)$/,kling?videoModes.slice(0,3):magi?['text_to_video','omni']:videoModes);
+  c.ratios=list(record.ratios,/^[1-9]\d{0,3}:[1-9]\d{0,3}$/,kling?['16:9','9:16','1:1']:c.ratios);
+  c.resolutions=list(record.resolutions,/^\d{1,5}[pk]$/,id==='minimax-h3-time'?c.resolutions:magi?['1080p']:['720p','1080p']);
+  c.minDuration=clamp(record.min_duration,id==='minimax-h3-time'?1:kling?3:4,600)||1;
+  c.maxDuration=Math.max(c.minDuration,clamp(record.max_duration,15,600));
+  c.firstFrame=c.lastFrame=c.modes.includes('first_last_frame');
+  c.frameInput=kling||/^seedance-2\.0(-fast)?-time$/.test(id);
+  c.maxImages=kling||!c.modes.some(m=>['image_to_video','omni'].includes(m))?0:clamp(record.max_images,9,128);
+  c.maxVideos=c.modes.includes('omni')?clamp(record.max_videos,3,32):0;
+  c.maxReferenceAudio=c.modes.includes('omni')?clamp(record.max_audios,3,32):0;
+  c.audio=/^hseedance-|^seedance-2\.6-time$/.test(id)||magi;
+  profile.defaults={duration:Math.max(c.minDuration,Math.min(c.maxDuration,5)),resolution:c.resolutions.includes(record.default_resolution)?record.default_resolution:c.resolutions[0],aspect_ratio:c.ratios[0]};
+  return profile;
 }
 function defaultResolution(tiers=[]) {
   return tiers.find(v=>String(v)==='1024') ?? tiers.find(v=>/^1k$/i.test(v)) ?? tiers.find(v=>/^480p$/i.test(v)) ?? tiers[0];
@@ -37,7 +198,7 @@ function defaultRatio(ratios=[]) {
   return ratios.includes('1:1') ? '1:1' : ratios[0];
 }
 const mediaRatioPattern = /^(?:[1-9]\d*(?:\.\d+)?|0\.\d*[1-9]\d*):(?:[1-9]\d*(?:\.\d+)?|0\.\d*[1-9]\d*)$/;
-function normalizeProfile({protocol,capabilities,defaults={}}) {
+function normalizeProfile({protocol,capabilities,defaults={},videoProtocolConfig,imageProtocolConfig,routeVariant,extensions}) {
   const allowed = PROFILES[mediaProtocols.get(protocol)]?.capabilities;
   if (!allowed || !capabilities || typeof capabilities !== 'object' || Array.isArray(capabilities)) throw Error('Invalid media protocol or capabilities.');
   const c = {};
@@ -59,6 +220,28 @@ function normalizeProfile({protocol,capabilities,defaults={}}) {
     else throw Error(`Invalid capability: ${key}.`);
   }
   if (!c.outputTypes?.length) throw Error('Select at least one output type.');
+  if(c.fps?.some(v=>!/^\d{1,3}$/.test(v)||!Number(v))||c.modes?.some(v=>!videoModes.includes(v))||c.maxShots>64||c.maxVideos>32||c.maxReferenceAudio>32)throw Error('Invalid media limits.');
+  if(protocol==='mode-video'){
+    c.promptRequired=true;
+    if(!c.modes?.length||c.maxReferences===0||c.maxPromptLength===0)throw Error('Select a video mode and positive input limits.');
+  }
+  if(!c.firstFrame&&c.requireFirstFrame)c.requireFirstFrame=false;
+  if(!c.lastFrame&&c.requireLastFrame)c.requireLastFrame=false;
+  const extra={};
+  if(protocol==='prediction-image')c.async=true;
+  if(protocol==='custom-image'){
+    const mapping=extra.imageProtocolConfig=normalizeImageMapping(imageProtocolConfig);
+    const r=mapping.request;c.async=!!mapping.poll;
+    for(const [key,input] of Object.entries({mask:'mask',strength:'strength',seed:'seed',negativePrompt:'negative_prompt'}))if(!r[input])c[key]=false;
+    if(!r.images)c.maxImages=0;
+    if(!r.count)c.maxCount=1;
+    for(const [key,input] of Object.entries({resolutions:'resolution',ratios:'aspect_ratio',quality:'quality',format:'format',background:'background'}))if(!r[input])c[key]=[];
+  }
+  if(routeVariant && (protocol==='seedance'&&routeVariant==='ark'||protocol==='minimax'&&routeVariant==='minimax'))extra.routeVariant=routeVariant;
+  if(mappedProtocols.includes(protocol)&&extensions!=null){
+    const fields=normalizeExtensions(extensions,videoProtocolConfig??imageProtocolConfig);
+    if(fields.length)extra.extensions=fields;
+  }
   // Older presets could store an automatic tier as well as an automatic default.
   if (c.resolutions?.includes('auto')) {
     c.resolutions=c.resolutions.filter(v=>v!=='auto');
@@ -68,10 +251,32 @@ function normalizeProfile({protocol,capabilities,defaults={}}) {
   if (c.maxCount===0 || c.maxCount>100 || c.maxImages>128 || (protocol==='gemini' && c.maxCount>1)) throw Error('Invalid image count limit.');
   if (c.minDuration>c.maxDuration || c.minFrameDuration>c.maxFrameDuration || c.maxFrames===1 ||
     ['minDuration','maxDuration','maxFrames','minFrameDuration','maxFrameDuration'].some(key=>c[key]===0)) throw Error('Invalid media duration or frame range.');
-  if (protocol==='grok-video' && !c.audio) { c.maxVoices=0; c.customVoices=false; }
+  if (c.outputTypes.includes('video') && !c.audio) { c.maxVoices=0; c.customVoices=false; }
+  if (['seedance','minimax','happywan'].includes(protocol) && !c.customVoices) c.maxVoices=0;
+  if (protocol==='custom') {
+    const {request,mode}=extra.videoProtocolConfig=normalizeVideoMapping(videoProtocolConfig);
+    for(const [field,key] of [['seed','seed'],['negativePrompt','negative_prompt'],['sourceVideo','source_video']])if(!request[key])c[field]=false;
+    if(!request.fps)c.fps=[];
+    if(!request.shots)c.maxShots=0;
+    if(!request.videos&&!request.content)c.maxVideos=0;
+    if(!request.reference_audio&&!request.content)c.maxReferenceAudio=0;
+    if (!request.resolution) c.resolutions=[];
+    if (!request.aspect_ratio) c.ratios=[];
+    if (!request.duration) {delete c.minDuration;delete c.maxDuration;}
+    if (!request.audio) c.audio=false;
+    if (!request.content) {
+      if (!request.first_frame && !(mode&&request.images)) c.firstFrame=false;
+      if (!request.last_frame && !(mode&&request.images)) c.lastFrame=false;
+      if (!request.images) c.maxImages=0;
+      if (!request.keyframes) c.maxKeyframes=0;
+      if (!request.voices) c.maxVoices=0;
+    }
+    defaults={...defaults};
+    for (const key of ['duration','resolution','aspect_ratio','audio']) if (!request[key]) delete defaults[key];
+  }
   if (c.referenceResolutions?.some(v=>!c.resolutions?.includes(v))) throw Error('Reference resolutions must be supported video resolutions.');
   if (!c.maxImages) {
-    for (const key of ['mask','markup']) if (key in c) c[key]=false;
+    for (const key of ['mask','markup','requireImages','inlineImages','strength']) if (key in c) c[key]=false;
     if (c.task) c.task=[];
   }
   if (c.maxDuration && !c.minDuration) c.minDuration=1;
@@ -96,17 +301,17 @@ function normalizeProfile({protocol,capabilities,defaults={}}) {
     const [x,y]=clean.aspect_ratio.split(':').map(Number);
     if (protocol==='gemini' || w*y!==h*x) throw Error('Default resolution and aspect ratio conflict.');
   }
-  return {protocol,capabilities:c,defaults:clean};
+  return {protocol,capabilities:c,defaults:clean,...extra};
 }
 function resolveProfile(model,protocol='openai') {
   if (model.capabilities) return normalizeProfile({...model,protocol:model.protocol||protocol});
-  if (model.protocol) return normalizeProfile({...profileFor('',model.protocol),defaults:model.defaults});
+  if (model.protocol) return normalizeProfile({...profileFor('',model.protocol),...model});
   const resolutions = model.resolutions ?? [1024];
   return normalizeProfile({protocol:'openai',capabilities:{...basicCaps,resolutions,ratios:model.ratios??mediaRatios,
     outputTypes:model.outputTypes??['image'],maxImages:model.supportsImages?16:0,
     ...(model.outputTypes?.includes('gif') && {maxFrames:16,minFrameDuration:20,maxFrameDuration:2000})},defaults:{resolution:resolutions[0],count:2}});
 }
-    return {PROFILES,profileFor,resolveProfile,normalizeProfile,defaultResolution,defaultRatio};
+    return {PROFILES,profileFor,profileFromCatalog,resolveProfile,normalizeProfile,defaultResolution,defaultRatio};
   })();
   const css=`
     .imn,.imn-menu,.imn-composer{color:var(--dsw-alias-label-primary);font:inherit;min-width:0}
@@ -134,7 +339,7 @@ function resolveProfile(model,protocol='openai') {
     [data-composer-card] div:has(>.imn-composer)>:not(.imn-composer){flex:0 1 auto;max-width:100%}
     .imn-composer{display:flex;justify-content:flex-end;flex:1 0 104px;width:104px;min-width:min(104px,100%);max-width:190px;container-type:inline-size}
     .imn-composer[data-state=off]{min-width:32px;width:32px;flex-basis:32px;max-width:100px}
-    @media(hover:hover){.imn :where(button:not([class]),button[class=""],button[class^="imn-"]:not([class^="imn-ms-"])):not(:disabled):hover{background:var(--dsw-alias-interactive-bg-hover)}.imn .imn-primary:hover{background:var(--dsw-alias-button-primary-hover)}}` + "\n/* Adapted from deepseek-ai/deepseek-harness, dsh-v0.2.2-rc.5 (9c2670d3), packages/client/ui-model-selection/src/client/ModelSelect.tsx. MIT; see DEEPSEEK-LICENSE. */\n.imn-ms-root {\n  position: relative;\n  min-width: 0;\n}\n\n/* Figma 313:14108 ToggleButton: 13/20 regular secondary label, 4px gap,\n   12px caption chevron; 28px chip height matches the sibling Plan /\n   Read-only selects in the same tool row. */\n.imn-ms-trigger {\n  anchor-name: var(--dsh-model-anchor);\n  display: flex;\n  align-items: center;\n  gap: 4px;\n  min-width: 0;\n  /* Preferred width: the composer measures this expanded seat against the\n     space the other controls leave, so the cap must not shrink with the row.\n     A row-relative cap would let the measured demand fall with the available\n     width, and the expanded text would then always fit. */\n  max-width: 360px;\n  height: 28px;\n  padding: 0 4px 0 8px;\n  border: none;\n  /* Rounded chip chrome, matching the sibling permission trigger. */\n  border-radius: var(--dsw-radius-sm);\n  outline: none;\n  background: transparent;\n  color: var(--dsw-alias-label-secondary);\n  font-size: 13px;\n  line-height: 20px;\n  font-weight: 400;\n  cursor: pointer;\n}\n\n@media (hover: hover) {\n  .imn-ms-trigger:hover:not(:disabled) {\n    background: var(--dsw-alias-interactive-bg-hover);\n  }\n}\n\n.imn-ms-trigger:focus-visible:not([data-selection-focus]) {\n  box-shadow: 0 0 0 2px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));\n}\n\n.imn-ms-trigger:disabled {\n  color: var(--dsw-alias-label-dimmed);\n  cursor: default;\n}\n\n.imn-ms-triggerLabel {\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n/* Effort value beside the model name (mock's 'High': same 13/20/400, caption\n   tone). Adaptive priority: the huge shrink factor makes the effort absorb\n   all deficit first — it ellipsizes away to nothing before the model name\n   loses a single pixel, and the chevron stays snug throughout. */\n.imn-ms-triggerEffort {\n  flex-shrink: 1000;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  color: var(--dsw-alias-label-caption);\n}\n\n/* The Models glyph replaces the text when the composer row cannot fit it. */\n.imn-ms-triggerIcon {\n  display: var(--dsh-composer-model-icon-display, none);\n  flex: 0 0 auto;\n}\n\n/* The composer measures expanded row demand and owns these display variables.\n   Outside a composer, the trigger retains its text. */\n.imn-ms-triggerLabel,\n.imn-ms-triggerEffort {\n  display: var(--dsh-composer-model-text-display, block);\n}\n\n.imn-ms-chevron {\n  flex: 0 0 auto;\n  color: var(--dsw-alias-label-caption);\n  transition: transform 120ms ease;\n}\n\n.imn-ms-chevronOpen {\n  transform: rotate(180deg);\n}\n\n/* The body portal escapes overflow ancestors. CSS anchors keep the card above\n   its trigger; layout viewport bounds do not shrink during pinch zoom. */\n.imn-ms-menu {\n  box-sizing: border-box;\n  position: fixed;\n  position-anchor: var(--dsh-model-anchor);\n  top: max(12px, var(--dsh-frame-overlay-top, 12px));\n  left: 12px;\n  /* Anchor insets stay linear because scroll compensation runs after layout. */\n  right: anchor(right);\n  bottom: calc(anchor(top) + 8px);\n  align-self: safe end;\n  justify-self: safe end;\n  margin: 0;\n  z-index: 1100;\n  display: flex;\n  flex-direction: column;\n  /* Rows size the card up to its visible bounds; longer names ellipsize. */\n  width: fit-content;\n  height: fit-content;\n  min-width: min(240px, calc(100vw - 24px));\n  max-width: min(420px, calc(100vw - 24px));\n  max-height: min(360px, calc(100dvh - 96px));\n  overflow: hidden;\n  padding: 4px;\n  /* Surface tokens match the Menu primitive card (ui-primitives\n   * Menu.module.css) so every dropdown reads as the same material. */\n  border: 0;\n  --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);\n  box-shadow: var(--dsw-elevation-prominent);\n  color: var(--dsw-alias-label-primary);\n  /* Elevated surface: the scrollbar thumb takes the l2 elevation tokens.\n     Declared here rather than on the scrolling `.imn-ms-groups` child so the\n     elevation choice sits with the surface; the custom properties inherit\n     down to whichever descendant actually scrolls (see ui-theme\n     styles/scrollbar.css for the rebinding contract). */\n  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);\n  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);\n}\n\n.imn-ms-status,\n.imn-ms-empty {\n  padding: 8px;\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.imn-ms-error,\n.imn-ms-warning {\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: 6px;\n  margin-bottom: 3px;\n  padding: 6px 7px;\n  border-radius: var(--dsw-radius-md);\n  background: var(--dsw-alias-interactive-bg-hover-danger);\n  color: var(--dsw-alias-state-error-primary);\n  font-size: 11px;\n  line-height: 16px;\n}\n\n.imn-ms-warning {\n  background: var(--dsw-alias-bg-module-platform);\n  color: var(--dsw-alias-state-warn-label);\n}\n\n.imn-ms-retry {\n  flex: 0 0 auto;\n  padding: 0;\n  border: none;\n  background: transparent;\n  color: inherit;\n  font: inherit;\n  font-weight: 600;\n  cursor: pointer;\n}\n\n.imn-ms-searchRow {\n  position: relative;\n  flex-shrink: 0;\n  margin: 2px 0 3px;\n}\n\n.imn-ms-searchRow .imn-ms-search {\n  display: flex;\n  height: auto;\n  padding: 5px 7px;\n  border: 0 solid transparent;\n  border-radius: var(--dsw-radius-md);\n  background: transparent;\n}\n\n.imn-ms-searchRow .imn-ms-searchWithQuery {\n  padding-right: 34px;\n}\n\n.imn-ms-searchClear {\n  position: absolute;\n  top: 50%;\n  right: 4px;\n  transform: translateY(-50%);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 24px;\n  height: 24px;\n  padding: 0;\n  border: none;\n  border-radius: 50%;\n  corner-shape: round;\n  background: transparent;\n  color: var(--dsw-alias-label-secondary);\n  cursor: pointer;\n}\n\n.imn-ms-searchClear:focus-visible {\n  outline: none;\n  background: var(--dsw-alias-interactive-bg-hover);\n}\n\n@media (hover: hover) {\n  .imn-ms-searchClear:hover {\n    outline: none;\n    background: var(--dsw-alias-interactive-bg-hover);\n  }\n}\n\n.imn-ms-searchRow .imn-ms-search:focus-within {\n  border-color: transparent;\n}\n\n.imn-ms-searchRow .imn-ms-search input {\n  padding: 0;\n  font-size: 12px;\n  line-height: normal;\n}\n\n@media (pointer: coarse) {\n  .imn-ms-searchRow .imn-ms-search input {\n    font-size: 16px;\n  }\n}\n\n.imn-ms-searchRow .imn-ms-search input::placeholder {\n  color: var(--dsw-alias-label-caption);\n}\n\n.imn-ms-groups:not([hidden]) {\n  min-height: 0;\n  overflow-x: hidden;\n  overflow-y: auto;\n}\n\n.imn-ms-option {\n  box-sizing: border-box;\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  width: auto;\n  min-width: 100%;\n  min-height: 34px;\n  padding: 5px 7px;\n  border: none;\n  border-radius: var(--dsw-radius-md);\n  outline: none;\n  background: transparent;\n  color: inherit;\n  text-align: left;\n  cursor: pointer;\n}\n\n.imn-ms-option:focus-visible,\n.imn-ms-optionActive:not(:disabled) {\n  background: var(--dsw-alias-interactive-bg-hover);\n}\n\n.imn-ms-modelOption {\n  max-width: 100%;\n}\n\n@media (hover: hover) {\n  .imn-ms-option:not(.imn-ms-modelOption):hover:not(:disabled) {\n    background: var(--dsw-alias-interactive-bg-hover);\n  }\n}\n\n/* Selection marker is the trailing check, not a fill — matches the Menu\n * primitive's selected treatment. */\n.imn-ms-selected {\n  background: transparent;\n}\n\n.imn-ms-option:disabled {\n  color: var(--dsw-alias-label-dimmed);\n  cursor: default;\n}\n\n.imn-ms-optionCopy {\n  display: flex;\n  flex: 1;\n  flex-direction: column;\n  min-width: 0;\n}\n\n.imn-ms-modelName {\n  overflow: hidden;\n  color: inherit;\n  font-size: 13px;\n  line-height: 18px;\n  font-weight: 400;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.imn-ms-badgedName {\n  display: inline-flex;\n  align-items: center;\n  max-width: 100%;\n  gap: 4px;\n  vertical-align: baseline;\n  white-space: nowrap;\n}\n\n.imn-ms-badgedNameText {\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n\n.imn-ms-badge {\n  flex: none;\n}\n\n.imn-ms-check {\n  display: grid;\n  place-items: center;\n  flex: 0 0 14px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.imn-ms-check svg {\n  width: 14px;\n  height: 14px;\n}\n\n/* Two-level root cells use the same compact rhythm as the model rows. */\n.imn-ms-cell {\n  box-sizing: border-box;\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  width: auto;\n  min-width: 100%;\n  height: 34px;\n  padding: 0 8px;\n  border: none;\n  border-radius: var(--dsw-radius-md);\n  background: transparent;\n  color: var(--dsw-alias-label-primary);\n  font-size: 13px;\n  line-height: 20px;\n  cursor: pointer;\n  text-align: left;\n  outline: none;\n}\n\n.imn-ms-cell:focus-visible {\n  background: var(--dsw-alias-interactive-bg-hover);\n}\n\n@media (hover: hover) {\n  .imn-ms-cell:hover {\n    background: var(--dsw-alias-interactive-bg-hover);\n  }\n}\n\n.imn-ms-cellLabel {\n  flex: 0 0 auto;\n  white-space: nowrap;\n}\n\n.imn-ms-cellValue {\n  flex: 1 1 auto;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  text-align: right;\n  color: var(--dsw-alias-label-tertiary);\n}\n\n.imn-ms-cellChevron {\n  flex: 0 0 auto;\n  width: 12px;\n  height: 12px;\n  color: var(--dsw-alias-menu-icon);\n}\n\n/* Imagen host trigger: preserve its image identity and compact label layout. */\n.imn-ms-root{display:flex;justify-content:flex-end;flex:1 0 104px;width:104px;min-width:min(104px,100%);max-width:190px;container-type:inline-size}\n.imn-ms-root[data-state=off]{min-width:32px;width:32px;flex-basis:32px;max-width:100px}\n.imn-ms-root .imn-ms-trigger{max-width:100%;padding-right:6px;flex:1 1 auto}\n.imn-ms-root .imn-ms-triggerIcon{display:block;flex:0 0 16px}\n.imn-ms-root .imn-ms-triggerLabel{display:block;flex:1 1 auto}\n.imn-ms-root .imn-ms-triggerEffort{flex:none;max-width:45%}\n.imn-ms-menu :is(.imn-ms-option,.imn-ms-cell){max-width:100%}\n.imn-ms-menu .imn-ms-cellValue{min-width:0}\n.imn-ms-menu .imn-ms-back{flex:none;color:var(--dsw-alias-label-secondary);border-bottom:.5px solid var(--dsw-alias-border-l2)}\n.imn-ms-menu :is(.imn-ms-option,.imn-ms-cell):focus-visible{outline:2px solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:-2px}\n@media(prefers-reduced-motion:reduce){.imn-ms-chevron{transition:none}}\n@container (max-width:110px){.imn-ms-root .imn-ms-chevron{display:none}}\n@container (max-width:60px){.imn-ms-root[data-state=off] .imn-ms-triggerLabel{display:none}}\n/* The menu is portaled into body, so anchor to its own trigger variables. */\n.imn-ms-menu{position:fixed;inset:max(12px,var(--dsh-frame-overlay-top,12px)) anchor(right) calc(anchor(top) + 8px) 12px}\n" + "\n/* Adapted from DSH ui-settings-models through 0.3.0-rc.4, ModelsSection.module.css. MIT. */\n.imn-settings .imn-provider-head { flex-wrap: wrap; }\n.imn-settings .imn-providers { gap: 12px; }\n.imn-settings .imn-card { gap: 16px; }\n.imn-card[data-open] {\n  --editor-inset: 16px;\n  --editor-end: 14px;\n  overflow: clip;\n  border-color: transparent;\n  background: var(--dsw-alias-bg-module-platform);\n  padding: 14px 16px;\n}\n.imn-card[data-open] .imn-editor { background: none; padding: 0; }\n.imn-editor :is(input, select, button) { scroll-margin-bottom: 84px; }\n.imn-editor[data-footer-note] :is(input, select, button) { scroll-margin-bottom: 224px; }\n.imn-ms-editorFooter { display: flex; flex-direction: column; gap: 12px; }\n.imn-ms-editorNotes { display: flex; flex-direction: column; gap: 4px; min-width: 0; }\n.imn-ms-editorNotes:empty { display: none; }\n.imn .imn-ms-editorNotes [role='status'] { color: var(--dsw-alias-state-warn-label); }\n.imn-ms-editorActions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }\n.imn-ms-editorFooterSticky {\n  position: sticky;\n  bottom: 0;\n  z-index: 2;\n  flex-flow: row wrap;\n  align-items: center;\n  gap: 8px 12px;\n  margin: 0 calc(-1 * var(--editor-inset)) calc(-1 * var(--editor-end));\n  padding: 12px var(--editor-inset);\n  border-top: 0.5px solid var(--dsw-alias-border-l2);\n  background: var(--dsw-alias-bg-module-platform);\n}\n.imn-ms-editorFooterSticky::after {\n  content: '';\n  position: absolute;\n  top: 100%;\n  left: 0;\n  right: 0;\n  height: 100vh;\n  background: inherit;\n}\n.imn-ms-editorFooterSticky > .imn-ms-editorNotes { flex: 1 1 200px; }\n.imn-ms-editorFooterSticky > .imn-ms-editorActions { margin-left: auto; }\n.imn-ms-primaryButton, .imn-ms-secondaryButton {\n  box-sizing: border-box;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 4px;\n  height: 36px;\n  padding: 0 14px;\n  border: none;\n  border-radius: var(--dsw-radius-md);\n  font: inherit;\n  font-size: 14px;\n  line-height: 22px;\n  cursor: pointer;\n}\n.imn-ms-primaryButton {\n  background: var(--dsw-alias-button-primary-fill);\n  color: var(--dsw-alias-label-primary-foreground);\n}\n.imn-ms-secondaryButton {\n  border: 0.5px solid var(--dsw-alias-border-l3);\n  background: transparent;\n  color: var(--dsw-alias-label-primary);\n}\n@media (hover: hover) {\n  .imn-ms-primaryButton:hover:not(:disabled) { background: var(--dsw-alias-button-primary-hover); }\n  .imn-ms-secondaryButton:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover-solid); }\n  .imn-ms-keyToggle:hover:not(:disabled) { color: var(--dsw-alias-label-primary); }\n}\n.imn :is(.imn-ms-primaryButton,.imn-ms-secondaryButton,.imn-ms-iconButton):focus-visible {\n  outline: none;\n  box-shadow: 0 0 0 2px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));\n}\n.imn-settings [role='alert'], .imn-ms-notice { overflow-wrap: anywhere; }\n.imn-ms-notice { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-state-warn-label); }\n.imn-settings .imn-input[aria-invalid='true'] { border-color: var(--dsw-alias-state-error-primary); }\n.imn .imn-ms-savedNotice { color: var(--dsw-alias-state-success-primary); }\n.imn-ms-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }\n.imn-ms-fieldLabel {\n  display: inline-flex;\n  align-items: center;\n  gap: 10px;\n  font-size: 12px;\n  line-height: 18px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-secondary);\n}\n.imn-ms-keyInput { position: relative; }\n.imn-ms-keyDisplay { display: flex; align-items: center; gap: 4px; min-height: 32px; }\n.imn-ms-keyDisplay .imn-ms-iconButton { flex: none; }\n.imn-ms-keyDisplayValue {\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  font-size: 14px;\n  line-height: 22px;\n  color: var(--dsw-alias-label-primary);\n}\n.imn-ms-keyInput .imn-ms-keyInputFilled { padding-right: 40px; }\n.imn-ms-keyToggle {\n  position: absolute;\n  inset: 1px 1px 1px auto;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 32px;\n  padding: 0;\n  border: none;\n  border-radius: var(--dsw-radius-md);\n  background: none;\n  color: var(--dsw-alias-label-secondary);\n  cursor: pointer;\n}\n.imn .imn-ms-keyToggle:focus-visible {\n  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));\n  outline-offset: -2px;\n}\n\n.imn-ms-helpButton {\n  width: 16px;\n  height: 16px;\n  padding: 0;\n  border: 0.5px solid var(--dsw-alias-border-l3);\n  border-radius: 50%;\n  corner-shape: round;\n  background: transparent;\n  color: var(--dsw-alias-label-tertiary);\n  font: inherit;\n  font-size: 11px;\n  line-height: 15px;\n  text-align: center;\n  cursor: help;\n}\n\n.imn-ms-helpButton:focus-visible {\n  color: var(--dsw-alias-label-primary);\n  border-color: var(--dsw-alias-label-tertiary);\n}\n\n@media (hover: hover) {\n  .imn-ms-helpButton:hover {\n    color: var(--dsw-alias-label-primary);\n    border-color: var(--dsw-alias-label-tertiary);\n  }\n}\n\n\n.imn-ms-linkButton {\n  box-sizing: border-box;\n  display: inline-flex;\n  align-items: center;\n  height: 28px;\n  padding: 0 10px;\n  border: none;\n  border-radius: var(--dsw-radius-sm);\n  background: transparent;\n  color: var(--dsw-alias-label-tertiary);\n  font: inherit;\n  font-size: 12px;\n  line-height: 18px;\n  cursor: pointer;\n}\n\n@media (hover: hover) {\n  .imn-ms-linkButton:hover:not(:disabled) {\n    background: var(--dsw-alias-interactive-bg-hover);\n    color: var(--dsw-alias-label-secondary);\n  }\n}\n\n\n.imn-ms-modelCatalog {\n  position: relative;\n  display: flex;\n  flex-direction: column;\n  gap: 12px;\n  padding-top: 12px;\n  border-top: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.imn-ms-foldToggle,\n.imn-ms-modelCatalogTitle {\n  font: inherit;\n  font-size: 13px;\n  line-height: 20px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-primary);\n}\n\n.imn-ms-foldToggle {\n  display: inline-flex;\n  align-items: center;\n  gap: 2px;\n  margin-left: -4px;\n  padding: 2px 2px 2px 4px;\n  border: none;\n  border-radius: var(--dsw-radius-sm);\n  background: transparent;\n  cursor: pointer;\n}\n\n.imn-ms-modelCatalogMeta,\n.imn-ms-modelEmpty {\n  margin: 0;\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.imn-ms-modelList {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n}\n\n.imn-ms-modelListHead {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  justify-content: space-between;\n  gap: 4px 8px;\n  min-height: 28px;\n}\n\n.imn-ms-modelEntry {\n  container: imn-model-row / inline-size;\n  position: relative;\n  border: 0.5px solid var(--dsw-alias-border-l4);\n  border-radius: var(--dsw-radius-lg);\n  padding: 6px 6px 6px 12px;\n}\n\n.imn-ms-modelEntry[data-invalid]:not(:has(> .imn-ms-modelRow[data-expanded])),\n.imn-ms-input[aria-invalid='true'] {\n  border-color: var(--dsw-alias-state-error-primary);\n}\n\n.imn-ms-modelEntry[draggable='true'] {\n  cursor: grab;\n}\n\n.imn-ms-modelGrip {\n  position: absolute;\n  top: 50%;\n  left: 6px;\n  display: inline-flex;\n  color: var(--dsw-alias-label-tertiary);\n  opacity: 0;\n  pointer-events: none;\n  transform: translateY(-50%);\n}\n\n.imn-ms-modelEntry[data-dragging] > .imn-ms-modelGrip,\n.imn-ms-modelDragPreview .imn-ms-modelGrip {\n  opacity: 1;\n}\n\n.imn-ms-modelRow {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr)) 28px 28px;\n  align-items: center;\n  gap: 6px;\n}\n\n.imn-ms-modelRow[data-expanded] {\n  align-items: start;\n}\n\n.imn-ms-modelRow[data-expanded] > .imn-ms-iconButton {\n  margin-top: 24px;\n}\n\n.imn-ms-modelSummary {\n  grid-column: 1 / 3;\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  min-width: 0;\n  min-height: 32px;\n  padding-left: 10px;\n}\n\n.imn-ms-modelSummaryId,\n.imn-ms-modelSummaryName {\n  flex: 0 1 auto;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.imn-ms-modelSummaryId {\n  font-size: 14px;\n  line-height: 22px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.imn-ms-modelSummaryId[data-unnamed],\n.imn-ms-modelHint {\n  color: var(--dsw-alias-label-tertiary);\n}\n\n.imn-ms-modelHint {\n  grid-column: 1 / -1;\n  margin: 0;\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.imn-ms-modelSummaryName {\n  font-size: 13px;\n  line-height: 20px;\n  color: var(--dsw-alias-label-secondary);\n}\n\n@media (hover: hover) {\n  .imn-ms-modelEntry:hover > .imn-ms-modelGrip { opacity: 1; }\n  .imn-ms-modelEntry:has(.imn-ms-modelSummary:hover) {\n    background: var(--dsw-alias-interactive-bg-hover);\n  }\n}\n\n@container imn-model-row (max-width: 440px) {\n  .imn-ms-modelRow {\n    grid-template-columns: minmax(0, 1fr) 28px 28px;\n  }\n\n  .imn-ms-modelSummary { grid-column: 1; }\n  .imn-ms-modelSummaryName { display: none; }\n  .imn-ms-modelName {\n    grid-column: 1 / -1;\n    grid-row: 2;\n    padding-top: 6px;\n  }\n}\n\n.imn-ms-modelEntry[data-dragging] {\n  opacity: 0.5;\n}\n\n.imn-ms-modelEntry[data-drop-target] {\n  z-index: 1;\n}\n\n.imn-ms-modelDragPreview {\n  background: var(--dsw-alias-bg-module-platform);\n}\n\n/* Each row owns half of the 8px gap so native drops reach the insertion line. */\n.imn-ms-modelEntry::before,\n.imn-ms-modelEntry::after {\n  content: '';\n  position: absolute;\n  z-index: 1;\n  left: 0;\n  right: 0;\n  height: 4px;\n}\n\n.imn-ms-modelEntry::before {\n  top: -4px;\n}\n\n.imn-ms-modelEntry::after {\n  bottom: -4px;\n}\n\n.imn-ms-modelEntry[data-drop-target='before']::before,\n.imn-ms-modelEntry[data-drop-target='after']::after {\n  height: 12px;\n  background:\n    linear-gradient(\n      55deg,\n      transparent calc(50% - 1px),\n      var(--dsw-alias-state-business-primary) calc(50% - 1px) calc(50% + 1px),\n      transparent calc(50% + 1px)\n    ) 0 0 / 5px 7px no-repeat,\n    linear-gradient(\n      125deg,\n      transparent calc(50% - 1px),\n      var(--dsw-alias-state-business-primary) calc(50% - 1px) calc(50% + 1px),\n      transparent calc(50% + 1px)\n    ) 0 5px / 5px 7px no-repeat,\n    linear-gradient(\n      var(--dsw-alias-state-business-primary) 0 0\n    ) 4px 5px / calc(100% - 4px) 2px no-repeat;\n}\n\n.imn-ms-modelEntry[data-drop-target='before']::before {\n  top: -10px;\n}\n\n.imn-ms-modelEntry[data-drop-target='after']::after {\n  bottom: -10px;\n}\n\n/* Square, label-free affordances: the row's own inputs carry the meaning, so\n   the actions stay glyphs and announce themselves through aria-label. */\n.imn-ms-iconButton {\n  box-sizing: border-box;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 28px;\n  height: 28px;\n  border: none;\n  border-radius: var(--dsw-radius-sm);\n  background: transparent;\n  color: var(--dsw-alias-label-tertiary);\n  cursor: pointer;\n}\n\n@media (hover: hover) {\n  .imn-ms-iconButton:hover:not(:disabled) {\n    background: var(--dsw-alias-interactive-bg-hover);\n    color: var(--dsw-alias-label-primary);\n  }\n}\n\n.imn-ms-iconButton:disabled {\n  cursor: default;\n  opacity: 0.4;\n}\n\n/* The delete glyph keeps the danger tint the rest of the section uses. */\n@media (hover: hover) {\n  .imn-ms-iconButtonDanger:hover:not(:disabled) {\n    background: var(--dsw-alias-interactive-bg-hover-danger);\n    color: var(--dsw-alias-state-error-primary);\n  }\n}\n\n.imn-ms-modelAdvanced {\n  display: grid;\n  grid-column: 1 / -1;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  row-gap: 16px;\n  padding: 10px 0 6px;\n}\n\n\n.imn-ms-modelField {\n  display: flex;\n  flex-direction: column;\n  min-width: 0;\n  gap: 4px;\n}\n\n.imn-ms-modelTypes {\n  grid-column: 1 / -1;\n  display: flex;\n  flex-wrap: wrap;\n  gap: 8px 32px;\n}\n\n.imn-ms-modelTypes fieldset {\n  min-width: 0;\n  margin: 0;\n  padding: 0;\n  border: none;\n}\n\n.imn-ms-modelTypes legend {\n  padding: 0;\n  margin-bottom: 4px;\n}\n\n.imn-ms-modelInputChoices {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 16px;\n  min-height: 32px;\n  align-items: center;\n}\n\n.imn-ms-modelFieldLabel {\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.imn-ms-modelReasoning {\n  grid-column: 1 / -1;\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  min-width: 0;\n}\n\n.imn-ms-modelReasoningLabel {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n}\n\n.imn-ms-modelReasoningHead {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n}\n\n.imn-ms-modelReasoningRow {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) auto;\n  align-items: center;\n  gap: 6px;\n}\n\n.imn-ms-modelReasoningRow .imn-ms-error {\n  grid-column: 1 / -1;\n}\n\n.imn-ms-modelEmpty {\n  padding: 12px;\n  border: 1px dashed var(--dsw-alias-border-l3);\n  border-radius: var(--dsw-radius-lg);\n  text-align: center;\n}\n\n.imn-ms-addModelButton {\n  box-sizing: border-box;\n  align-self: flex-start;\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  height: 28px;\n  padding: 0 10px;\n  border: 0.5px solid var(--dsw-alias-border-l3);\n  border-radius: var(--dsw-radius-sm);\n  background: transparent;\n  color: var(--dsw-alias-label-primary);\n  font: inherit;\n  font-size: 12px;\n  line-height: 18px;\n  cursor: pointer;\n}\n\n@media (hover: hover) {\n  .imn-ms-addModelButton:hover:not(:disabled) {\n    background: var(--dsw-alias-interactive-bg-hover);\n  }\n}\n\n.imn-ms-input {\n  box-sizing: border-box;\n  min-width: 0;\n  width: 100%;\n  height: 32px;\n  padding: 0 10px;\n  border: 0.5px solid var(--dsw-alias-border-l4);\n  border-radius: var(--dsw-radius-md);\n  font: inherit;\n  font-size: 14px;\n  line-height: 22px;\n  background: var(--dsw-alias-bg-layer-1);\n  color: var(--dsw-alias-label-primary);\n}\n\n/* Enum pickers hold a handful of short options; a field-width dropdown reads\n   as a text field the user is expected to fill. */\nselect.imn-ms-input {\n  max-width: 240px;\n  cursor: pointer;\n}\n\n.imn-ms-input:focus {\n  outline: none;\n  border-color: var(--dsw-alias-state-business-primary);\n}\n\n.imn-ms-input::placeholder {\n  color: var(--dsw-alias-label-dimmed);\n}\n\n.imn-ms-input:disabled {\n  opacity: 0.6;\n  cursor: default;\n}\n\n\n.imn-ms-selectInput {\n  appearance: none;\n  padding-right: 32px;\n  /* Data-URI SVGs cannot resolve CSS variables; #81858C is the caption gray\n     shared by both themes. */\n  background-image: url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5' stroke='%2381858C' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E\");\n  background-repeat: no-repeat;\n  background-position: right 12px center;\n  background-size: 12px 12px;\n}\n\n.imn-ms-error {\n  margin: 0;\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-state-error-primary);\n}\n\n\n.imn-ms-fetchDialog {\n  max-width: 520px;\n\n  /* The candidate list scrolls inside this dialog, an elevated surface, so the\n     scrollbar indirection is rebound here rather than on the scrolling child:\n     the elevation choice belongs with the surface and inherits down (see\n     ui-theme styles/scrollbar.imn-ms-css for the contract). */\n  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);\n  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);\n}\n\n.imn-ms-candidateToolbar {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  margin-bottom: 6px;\n}\n\n.imn-ms-candidateSearch {\n  min-width: 0;\n  flex: 1 1 240px;\n}\n\n.imn-ms-candidateList {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n  max-height: 320px;\n  margin: 0;\n  overflow-y: auto;\n  padding: 0;\n  list-style: none;\n}\n\n.imn-ms-candidate {\n  border-radius: var(--dsw-radius-md);\n}\n\n.imn-ms-candidateLabel {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  padding: 6px 8px;\n  cursor: pointer;\n}\n\n.imn-ms-candidateId {\n  flex: 1 1 auto;\n  min-width: 0;\n  font-family: var(--ds-font-family-code);\n  font-size: 13px;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.imn-ms-candidateEmpty {\n  margin: 24px 0;\n  color: var(--dsw-alias-label-secondary);\n  font-size: 13px;\n  line-height: 20px;\n  text-align: center;\n}\n\n/* Media fields use the same labels, inputs and spacing as model rows. */\n.imn-ms-mediaEditor { grid-column: 1 / -1; padding: 6px 0; }\n.imn-ms-mediaStack {\n  display: flex;\n  flex-direction: column;\n  min-width: 0;\n  gap: 12px;\n  overflow-wrap: anywhere;\n}\n.imn-ms-mediaGrid {\n  display: grid;\n  grid-template-columns: repeat(auto-fit, minmax(min(100%, 176px), 1fr));\n  align-items: end;\n  gap: 8px 12px;\n  min-width: 0;\n}\n.imn-ms-mediaPresetRow {\n  display: flex;\n  align-items: end;\n  flex-wrap: wrap;\n  gap: 8px 12px;\n}\n.imn-ms-mediaPresetRow .imn-ms-modelField { flex: 1 1 180px; }\n.imn-ms-mediaPresetRow .imn-ms-addModelButton { align-self: end; height: 32px; }\n.imn-ms-mediaStack .imn-ms-modelInputChoices { gap: 8px 16px; }\n.imn-ms-optionHint { display: inline-flex; align-items: center; max-width: 100%; }\n.imn-ms-optionHint[data-disabled] > * { pointer-events: none; }\n.imn-ms-mediaDetails { border-top: 0.5px solid var(--dsw-alias-border-l2); }\n.imn-ms-mediaDetails summary {\n  width: fit-content;\n  padding: 8px 0;\n  font-size: 13px;\n  line-height: 20px;\n  font-weight: 500;\n  cursor: pointer;\n}\n.imn-ms-mediaDetails summary:focus-visible { border-radius: var(--dsw-radius-sm); }\n.imn-ms-mediaStack .imn-ms-error { overflow-wrap: anywhere; }\n.imn-ms-mediaEditor .imn-ms-helpButton { flex: none; }\n.imn-ms-mediaEditor .imn-ms-modelReasoningHead > :last-child { flex: none; }\n.imn-ms-mediaGrid select.imn-ms-input,\n.imn-ms-mediaPresetRow select.imn-ms-input,\n.imn-ms-fetchDialog select.imn-ms-input { max-width: 100%; }\n.imn-ms-fetchDialog .imn-ms-presetJson {\n  height: auto;\n  min-height: 96px;\n  padding: 6px 10px;\n  font-family: var(--ds-font-family-code);\n  font-size: 13px;\n  line-height: 18px;\n  resize: vertical;\n}\n.imn-ms-fetchDialog .imn-ms-modelField + .imn-ms-candidateToolbar { margin-top: 12px; }\n.imn-ms-fetchDialog .imn-ms-candidateList { max-height: min(320px, 42dvh); }\n.imn-ms-fetchDialog .imn-ms-mediaStack .imn-ms-candidateList { max-height: min(240px, 28dvh); }\n.imn-ms-fetchDialog :is(button,input,select,textarea):focus-visible {\n  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));\n  outline-offset: -2px;\n}\n.imn-editor summary { scroll-margin-block-end: 84px; }\n@container imn-model-row (max-width: 320px) {\n  .imn-ms-mediaGrid { grid-template-columns: minmax(0, 1fr); }\n  .imn-ms-mediaStack .imn-ms-modelTypes { gap: 8px 12px; }\n}\n@media (pointer: coarse) {\n  .imn-editor :is(.imn-ms-input,.imn-input), .imn-ms-fetchDialog .imn-ms-input { font-size: 16px; min-height: 36px; }\n  .imn-ms-mediaDetails summary, .imn-ms-modelListHead button { min-height: 36px; }\n}\n" + "\n/* Follow the DSH ToolRow type scale; only use material for thumbnails and details. */\n.imn-tool,.imn-tool-viewer {\n  --imn-tool-muted:var(--dsw-alias-label-secondary);\n  --imn-tool-surface:var(--dsw-alias-markdown-code-block-bg,var(--dsw-alias-bg-layer-1));\n  --imn-tool-line:calc(24px + var(--dsh-content-font-delta,0px));\n  color:var(--imn-tool-muted);font-family:inherit;min-width:0;\n  font-size:var(--dsh-content-font-size-secondary,13px);\n}\n.imn-tool *,.imn-tool-viewer *{box-sizing:border-box}\n.imn-tool :focus-visible,.imn-tool-viewer :focus-visible{\n  outline:2px solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:1px;\n}\n.imn-tool-head {position:relative;display:flex;align-items:center;gap:4px;min-width:0}\n.imn-tool-live{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden;white-space:nowrap}\n.imn-tool-row {\n  display:flex;align-items:center;min-width:0;flex:1;padding:0 4px 0 0;margin:0;border:0;\n  border-radius:var(--dsw-radius-sm,6px);background:transparent;color:var(--dsw-alias-label-tertiary,var(--imn-tool-muted));\n  font:inherit;text-align:start;min-height:var(--imn-tool-line);line-height:var(--imn-tool-line);\n}\nbutton.imn-tool-row{cursor:pointer}\n.imn-tool-leading{display:flex;align-items:center;justify-content:center;margin-inline-end:6px;flex:none}\n.imn-tool-leading svg{width:calc(16px + var(--dsh-content-font-delta,0px));height:calc(16px + var(--dsh-content-font-delta,0px))}\n.imn-tool-dot{flex:none;width:2px;height:2px;margin-inline:8px;background:var(--dsw-alias-label-caption);border-radius:50%}\n.imn-tool-title{font-weight:400;max-width:58%;min-width:0}\n.imn-tool-title,.imn-tool-summary{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.imn-tool-summary{min-width:0}\n.imn-tool-arrow{display:flex;align-items:center;flex:none;margin-inline-start:4px}\n.imn-tool-head[data-error] .imn-tool-summary,.imn-tool-error{color:var(--dsw-alias-state-error-primary)}\n.imn-tool-head[data-warning] .imn-tool-summary,.imn-tool-warning{color:var(--dsw-alias-state-warn-primary)}\n.imn-tool-warning{margin:4px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5}\n.imn-tool-action,.imn-tool-viewerButton{\n  display:inline-flex;align-items:center;justify-content:center;gap:4px;flex:none;min-height:24px;\n  max-width:100%;padding:0 6px;border:0;border-radius:var(--dsw-radius-sm,6px);\n  color:inherit;background:transparent;font:inherit;text-decoration:none;cursor:pointer;\n}\n.imn-tool-action:disabled{opacity:.6;cursor:default}\n.imn-tool-body{margin:4px 0 6px 22px;min-width:0}\n.imn-tool-assets,.imn-tool-frames{display:flex;align-items:flex-start;gap:8px;flex-wrap:wrap;list-style:none;padding:0;margin:0}\n.imn-tool-asset{display:flex;align-items:center;gap:10px;min-width:0}\n.imn-tool-meta{font-size:12px;line-height:1.5;overflow-wrap:anywhere}\n.imn-tool-thumb{\n  display:flex;flex-direction:column;align-items:center;gap:3px;padding:0;border:0;\n  background:transparent;color:inherit;font:inherit;cursor:zoom-in;\n  border-radius:var(--dsw-radius-md,8px);\n}\n.imn-tool-thumb:disabled{cursor:default}\n.imn-tool-square{\n  position:relative;display:grid;place-items:center;width:64px;height:64px;overflow:hidden;\n  border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md,8px);background:var(--imn-tool-surface);\n}\n.imn-tool-square img{width:100%;height:100%;object-fit:cover;display:block}\n.imn-tool-motion{position:absolute;inset:0;opacity:0}\n.imn-tool-motion[data-ready]{opacity:1}\n@media(prefers-reduced-motion:reduce){.imn-tool-motion[data-ready]{opacity:0}}\n.imn-tool-number{\n  position:absolute;inset:auto auto 3px 3px;min-width:16px;line-height:16px;padding:0 3px;\n  border-radius:4px;text-align:center;font-size:10px;font-variant-numeric:tabular-nums;\n  background:rgba(0,0,0,.72);color:#fff;\n}\n.imn-tool-thumb[data-frame] .imn-tool-square{width:56px;height:56px}\n.imn-tool-frameState{font-size:10px;line-height:1.2;max-width:100%;padding:2px;overflow-wrap:anywhere}\n.imn-tool-time{font-size:11px;line-height:16px;white-space:nowrap;font-variant-numeric:tabular-nums}\n.imn-tool-frames,.imn-tool-error{\n  width:fit-content;max-width:100%;border:.5px solid var(--dsw-alias-border-l1);\n  border-radius:var(--dsw-radius-lg,10px);background:var(--imn-tool-surface);padding:8px;\n}\n.imn-tool-error{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}\n.imn-tool-viewer{\n  width:fit-content;max-width:min(960px,calc(100% - 24px));max-height:calc(100dvh - 24px);\n  margin:auto;padding:0;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-xl,14px);\n  background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);\n}\n.imn-tool-viewer::backdrop{background:rgba(0,0,0,.55)}\n.imn-tool-viewerInner{padding:8px;min-width:0}\n.imn-tool-viewerTop,.imn-tool-viewerNav{display:flex;align-items:center;gap:4px}\n.imn-tool-viewerTop h2{flex:1;min-width:0;margin:0 4px;font-size:inherit;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.imn-tool-viewerButton{width:32px;height:32px}\n.imn-tool-stage{display:grid;place-items:center;min-width:min(280px,calc(100vw - 44px));margin-top:6px;background:var(--imn-tool-surface);border-radius:var(--dsw-radius-md,8px);overflow:hidden}\n.imn-tool-stage img{display:block;width:auto;height:auto;max-width:100%;max-height:calc(100dvh - 118px);object-fit:contain}\n.imn-tool-viewer[data-video]{width:min(860px,calc(100% - 24px))}\n.imn-tool-stage video{display:block;width:100%;min-width:0;max-height:calc(100dvh - 118px);object-fit:contain;background:#000}\n.imn-tool-layers{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;max-height:25dvh;overflow:auto;padding:2px}\n.imn-tool-layers .imn-tool-action{min-height:32px}\n.imn-tool-viewer[data-gallery]{width:min(860px,calc(100% - 24px))}\n.imn-tool-viewer[data-gallery] .imn-tool-stage{height:min(580px,calc(100dvh - 118px));min-width:0;grid-template: minmax(0,1fr) / minmax(0,1fr)}\n.imn-tool-viewer[data-gallery] .imn-tool-stage img{width:100%;height:100%}\n.imn-tool-stage p{padding:12px;overflow-wrap:anywhere}\n.imn-tool-viewerNav{justify-content:center;margin-top:6px;font-variant-numeric:tabular-nums}\n@media(hover:hover){\n  button.imn-tool-row:hover,.imn-tool-action:not(:disabled):hover,.imn-tool-viewerButton:hover{background:var(--dsw-alias-interactive-bg-hover)}\n  .imn-tool-thumb:not(:disabled):hover .imn-tool-square{border-color:var(--dsw-alias-label-caption)}\n}\n";
+    @media(hover:hover){.imn :where(button:not([class]),button[class=""],button[class^="imn-"]:not([class^="imn-ms-"])):not(:disabled):hover{background:var(--dsw-alias-interactive-bg-hover)}.imn .imn-primary:hover{background:var(--dsw-alias-button-primary-hover)}}` + "\n/* Adapted from deepseek-ai/deepseek-harness, dsh-v0.2.2-rc.5 (9c2670d3), packages/client/ui-model-selection/src/client/ModelSelect.tsx. MIT; see DEEPSEEK-LICENSE. */\n.imn-ms-root {\n  position: relative;\n  min-width: 0;\n}\n\n/* Figma 313:14108 ToggleButton: 13/20 regular secondary label, 4px gap,\n   12px caption chevron; 28px chip height matches the sibling Plan /\n   Read-only selects in the same tool row. */\n.imn-ms-trigger {\n  anchor-name: var(--dsh-model-anchor);\n  display: flex;\n  align-items: center;\n  gap: 4px;\n  min-width: 0;\n  /* Preferred width: the composer measures this expanded seat against the\n     space the other controls leave, so the cap must not shrink with the row.\n     A row-relative cap would let the measured demand fall with the available\n     width, and the expanded text would then always fit. */\n  max-width: 360px;\n  height: 28px;\n  padding: 0 4px 0 8px;\n  border: none;\n  /* Rounded chip chrome, matching the sibling permission trigger. */\n  border-radius: var(--dsw-radius-sm);\n  outline: none;\n  background: transparent;\n  color: var(--dsw-alias-label-secondary);\n  font-size: 13px;\n  line-height: 20px;\n  font-weight: 400;\n  cursor: pointer;\n}\n\n@media (hover: hover) {\n  .imn-ms-trigger:hover:not(:disabled) {\n    background: var(--dsw-alias-interactive-bg-hover);\n  }\n}\n\n.imn-ms-trigger:focus-visible:not([data-selection-focus]) {\n  box-shadow: 0 0 0 2px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));\n}\n\n.imn-ms-trigger:disabled {\n  color: var(--dsw-alias-label-dimmed);\n  cursor: default;\n}\n\n.imn-ms-triggerLabel {\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n/* Effort value beside the model name (mock's 'High': same 13/20/400, caption\n   tone). Adaptive priority: the huge shrink factor makes the effort absorb\n   all deficit first — it ellipsizes away to nothing before the model name\n   loses a single pixel, and the chevron stays snug throughout. */\n.imn-ms-triggerEffort {\n  flex-shrink: 1000;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  color: var(--dsw-alias-label-caption);\n}\n\n/* The Models glyph replaces the text when the composer row cannot fit it. */\n.imn-ms-triggerIcon {\n  display: var(--dsh-composer-model-icon-display, none);\n  flex: 0 0 auto;\n}\n\n/* The composer measures expanded row demand and owns these display variables.\n   Outside a composer, the trigger retains its text. */\n.imn-ms-triggerLabel,\n.imn-ms-triggerEffort {\n  display: var(--dsh-composer-model-text-display, block);\n}\n\n.imn-ms-chevron {\n  flex: 0 0 auto;\n  color: var(--dsw-alias-label-caption);\n  transition: transform 120ms ease;\n}\n\n.imn-ms-chevronOpen {\n  transform: rotate(180deg);\n}\n\n/* The body portal escapes overflow ancestors. CSS anchors keep the card above\n   its trigger; layout viewport bounds do not shrink during pinch zoom. */\n.imn-ms-menu {\n  box-sizing: border-box;\n  position: fixed;\n  position-anchor: var(--dsh-model-anchor);\n  top: max(12px, var(--dsh-frame-overlay-top, 12px));\n  left: 12px;\n  /* Anchor insets stay linear because scroll compensation runs after layout. */\n  right: anchor(right);\n  bottom: calc(anchor(top) + 8px);\n  align-self: safe end;\n  justify-self: safe end;\n  margin: 0;\n  z-index: 1100;\n  display: flex;\n  flex-direction: column;\n  /* Rows size the card up to its visible bounds; longer names ellipsize. */\n  width: fit-content;\n  height: fit-content;\n  min-width: min(240px, calc(100vw - 24px));\n  max-width: min(420px, calc(100vw - 24px));\n  max-height: min(360px, calc(100dvh - 96px));\n  overflow: hidden;\n  padding: 4px;\n  /* Surface tokens match the Menu primitive card (ui-primitives\n   * Menu.module.css) so every dropdown reads as the same material. */\n  border: 0;\n  --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);\n  box-shadow: var(--dsw-elevation-prominent);\n  color: var(--dsw-alias-label-primary);\n  /* Elevated surface: the scrollbar thumb takes the l2 elevation tokens.\n     Declared here rather than on the scrolling `.imn-ms-groups` child so the\n     elevation choice sits with the surface; the custom properties inherit\n     down to whichever descendant actually scrolls (see ui-theme\n     styles/scrollbar.css for the rebinding contract). */\n  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);\n  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);\n}\n\n.imn-ms-status,\n.imn-ms-empty {\n  padding: 8px;\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.imn-ms-error,\n.imn-ms-warning {\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: 6px;\n  margin-bottom: 3px;\n  padding: 6px 7px;\n  border-radius: var(--dsw-radius-md);\n  background: var(--dsw-alias-interactive-bg-hover-danger);\n  color: var(--dsw-alias-state-error-primary);\n  font-size: 11px;\n  line-height: 16px;\n}\n\n.imn-ms-warning {\n  background: var(--dsw-alias-bg-module-platform);\n  color: var(--dsw-alias-state-warn-label);\n}\n\n.imn-ms-retry {\n  flex: 0 0 auto;\n  padding: 0;\n  border: none;\n  background: transparent;\n  color: inherit;\n  font: inherit;\n  font-weight: 600;\n  cursor: pointer;\n}\n\n.imn-ms-searchRow {\n  position: relative;\n  flex-shrink: 0;\n  margin: 2px 0 3px;\n}\n\n.imn-ms-searchRow .imn-ms-search {\n  display: flex;\n  height: auto;\n  padding: 5px 7px;\n  border: 0 solid transparent;\n  border-radius: var(--dsw-radius-md);\n  background: transparent;\n}\n\n.imn-ms-searchRow .imn-ms-searchWithQuery {\n  padding-right: 34px;\n}\n\n.imn-ms-searchClear {\n  position: absolute;\n  top: 50%;\n  right: 4px;\n  transform: translateY(-50%);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 24px;\n  height: 24px;\n  padding: 0;\n  border: none;\n  border-radius: 50%;\n  corner-shape: round;\n  background: transparent;\n  color: var(--dsw-alias-label-secondary);\n  cursor: pointer;\n}\n\n.imn-ms-searchClear:focus-visible {\n  outline: none;\n  background: var(--dsw-alias-interactive-bg-hover);\n}\n\n@media (hover: hover) {\n  .imn-ms-searchClear:hover {\n    outline: none;\n    background: var(--dsw-alias-interactive-bg-hover);\n  }\n}\n\n.imn-ms-searchRow .imn-ms-search:focus-within {\n  border-color: transparent;\n}\n\n.imn-ms-searchRow .imn-ms-search input {\n  padding: 0;\n  font-size: 12px;\n  line-height: normal;\n}\n\n@media (pointer: coarse) {\n  .imn-ms-searchRow .imn-ms-search input {\n    font-size: 16px;\n  }\n}\n\n.imn-ms-searchRow .imn-ms-search input::placeholder {\n  color: var(--dsw-alias-label-caption);\n}\n\n.imn-ms-groups:not([hidden]) {\n  min-height: 0;\n  overflow-x: hidden;\n  overflow-y: auto;\n}\n\n.imn-ms-option {\n  box-sizing: border-box;\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  width: auto;\n  min-width: 100%;\n  min-height: 34px;\n  padding: 5px 7px;\n  border: none;\n  border-radius: var(--dsw-radius-md);\n  outline: none;\n  background: transparent;\n  color: inherit;\n  text-align: left;\n  cursor: pointer;\n}\n\n.imn-ms-option:focus-visible,\n.imn-ms-optionActive:not(:disabled) {\n  background: var(--dsw-alias-interactive-bg-hover);\n}\n\n.imn-ms-modelOption {\n  max-width: 100%;\n}\n\n@media (hover: hover) {\n  .imn-ms-option:not(.imn-ms-modelOption):hover:not(:disabled) {\n    background: var(--dsw-alias-interactive-bg-hover);\n  }\n}\n\n/* Selection marker is the trailing check, not a fill — matches the Menu\n * primitive's selected treatment. */\n.imn-ms-selected {\n  background: transparent;\n}\n\n.imn-ms-option:disabled {\n  color: var(--dsw-alias-label-dimmed);\n  cursor: default;\n}\n\n.imn-ms-optionCopy {\n  display: flex;\n  flex: 1;\n  flex-direction: column;\n  min-width: 0;\n}\n\n.imn-ms-modelName {\n  overflow: hidden;\n  color: inherit;\n  font-size: 13px;\n  line-height: 18px;\n  font-weight: 400;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.imn-ms-badgedName {\n  display: inline-flex;\n  align-items: center;\n  max-width: 100%;\n  gap: 4px;\n  vertical-align: baseline;\n  white-space: nowrap;\n}\n\n.imn-ms-badgedNameText {\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n\n.imn-ms-badge {\n  flex: none;\n}\n\n.imn-ms-check {\n  display: grid;\n  place-items: center;\n  flex: 0 0 14px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.imn-ms-check svg {\n  width: 14px;\n  height: 14px;\n}\n\n/* Two-level root cells use the same compact rhythm as the model rows. */\n.imn-ms-cell {\n  box-sizing: border-box;\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  width: auto;\n  min-width: 100%;\n  height: 34px;\n  padding: 0 8px;\n  border: none;\n  border-radius: var(--dsw-radius-md);\n  background: transparent;\n  color: var(--dsw-alias-label-primary);\n  font-size: 13px;\n  line-height: 20px;\n  cursor: pointer;\n  text-align: left;\n  outline: none;\n}\n\n.imn-ms-cell:focus-visible {\n  background: var(--dsw-alias-interactive-bg-hover);\n}\n\n@media (hover: hover) {\n  .imn-ms-cell:hover {\n    background: var(--dsw-alias-interactive-bg-hover);\n  }\n}\n\n.imn-ms-cellLabel {\n  flex: 0 0 auto;\n  white-space: nowrap;\n}\n\n.imn-ms-cellValue {\n  flex: 1 1 auto;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  text-align: right;\n  color: var(--dsw-alias-label-tertiary);\n}\n\n.imn-ms-cellChevron {\n  flex: 0 0 auto;\n  width: 12px;\n  height: 12px;\n  color: var(--dsw-alias-menu-icon);\n}\n\n/* Imagen host trigger: preserve its image identity and compact label layout. */\n.imn-ms-root{display:flex;justify-content:flex-end;flex:1 0 104px;width:104px;min-width:min(104px,100%);max-width:190px;container-type:inline-size}\n.imn-ms-root[data-state=off]{min-width:32px;width:32px;flex-basis:32px;max-width:100px}\n.imn-ms-root .imn-ms-trigger{max-width:100%;padding-right:6px;flex:1 1 auto}\n.imn-ms-root .imn-ms-triggerIcon{display:block;flex:0 0 16px}\n.imn-ms-root .imn-ms-triggerLabel{display:block;flex:1 1 auto}\n.imn-ms-root .imn-ms-triggerEffort{flex:none;max-width:45%}\n.imn-ms-menu :is(.imn-ms-option,.imn-ms-cell){max-width:100%}\n.imn-ms-menu .imn-ms-cellValue{min-width:0}\n.imn-ms-menu .imn-ms-back{flex:none;color:var(--dsw-alias-label-secondary);border-bottom:.5px solid var(--dsw-alias-border-l2)}\n.imn-ms-menu :is(.imn-ms-option,.imn-ms-cell):focus-visible{outline:2px solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:-2px}\n@media(prefers-reduced-motion:reduce){.imn-ms-chevron{transition:none}}\n@container (max-width:110px){.imn-ms-root .imn-ms-chevron{display:none}}\n@container (max-width:60px){.imn-ms-root[data-state=off] .imn-ms-triggerLabel{display:none}}\n/* The menu is portaled into body, so anchor to its own trigger variables. */\n.imn-ms-menu{position:fixed;inset:max(12px,var(--dsh-frame-overlay-top,12px)) anchor(right) calc(anchor(top) + 8px) 12px}\n" + "\n/* Adapted from DSH ui-settings-models through 0.3.0-rc.4, ModelsSection.module.css. MIT. */\n.imn-settings .imn-provider-head { flex-wrap: wrap; }\n.imn-settings .imn-providers { gap: 12px; }\n.imn-settings .imn-card { gap: 16px; }\n.imn-card[data-open] {\n  --editor-inset: 16px;\n  --editor-end: 14px;\n  overflow: clip;\n  border-color: transparent;\n  background: var(--dsw-alias-bg-module-platform);\n  padding: 14px 16px;\n}\n.imn-card[data-open] .imn-editor { background: none; padding: 0; }\n.imn-editor :is(input, select, button) { scroll-margin-bottom: 84px; }\n.imn-editor[data-footer-note] :is(input, select, button) { scroll-margin-bottom: 224px; }\n.imn-ms-editorFooter { display: flex; flex-direction: column; gap: 12px; }\n.imn-ms-editorNotes { display: flex; flex-direction: column; gap: 4px; min-width: 0; }\n.imn-ms-editorNotes:empty { display: none; }\n.imn .imn-ms-editorNotes [role='status'] { color: var(--dsw-alias-state-warn-label); }\n.imn-ms-editorActions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }\n.imn-ms-editorFooterSticky {\n  position: sticky;\n  bottom: 0;\n  z-index: 2;\n  flex-flow: row wrap;\n  align-items: center;\n  gap: 8px 12px;\n  margin: 0 calc(-1 * var(--editor-inset)) calc(-1 * var(--editor-end));\n  padding: 12px var(--editor-inset);\n  border-top: 0.5px solid var(--dsw-alias-border-l2);\n  background: var(--dsw-alias-bg-module-platform);\n}\n.imn-ms-editorFooterSticky::after {\n  content: '';\n  position: absolute;\n  top: 100%;\n  left: 0;\n  right: 0;\n  height: 100vh;\n  background: inherit;\n}\n.imn-ms-editorFooterSticky > .imn-ms-editorNotes { flex: 1 1 200px; }\n.imn-ms-editorFooterSticky > .imn-ms-editorActions { margin-left: auto; }\n.imn-ms-primaryButton, .imn-ms-secondaryButton {\n  box-sizing: border-box;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 4px;\n  height: 36px;\n  padding: 0 14px;\n  border: none;\n  border-radius: var(--dsw-radius-md);\n  font: inherit;\n  font-size: 14px;\n  line-height: 22px;\n  cursor: pointer;\n}\n.imn-ms-primaryButton {\n  background: var(--dsw-alias-button-primary-fill);\n  color: var(--dsw-alias-label-primary-foreground);\n}\n.imn-ms-secondaryButton {\n  border: 0.5px solid var(--dsw-alias-border-l3);\n  background: transparent;\n  color: var(--dsw-alias-label-primary);\n}\n@media (hover: hover) {\n  .imn-ms-primaryButton:hover:not(:disabled) { background: var(--dsw-alias-button-primary-hover); }\n  .imn-ms-secondaryButton:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover-solid); }\n  .imn-ms-keyToggle:hover:not(:disabled) { color: var(--dsw-alias-label-primary); }\n}\n.imn :is(.imn-ms-primaryButton,.imn-ms-secondaryButton,.imn-ms-iconButton):focus-visible {\n  outline: none;\n  box-shadow: 0 0 0 2px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));\n}\n.imn-settings [role='alert'], .imn-ms-notice { overflow-wrap: anywhere; }\n.imn-ms-notice { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-state-warn-label); }\n.imn-settings .imn-input[aria-invalid='true'] { border-color: var(--dsw-alias-state-error-primary); }\n.imn .imn-ms-savedNotice { color: var(--dsw-alias-state-success-primary); }\n.imn-ms-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }\n.imn-ms-fieldLabel {\n  display: inline-flex;\n  align-items: center;\n  gap: 10px;\n  font-size: 12px;\n  line-height: 18px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-secondary);\n}\n.imn-ms-keyInput { position: relative; }\n.imn-ms-keyDisplay { display: flex; align-items: center; gap: 4px; min-height: 32px; }\n.imn-ms-keyDisplay .imn-ms-iconButton { flex: none; }\n.imn-ms-keyDisplayValue {\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  font-size: 14px;\n  line-height: 22px;\n  color: var(--dsw-alias-label-primary);\n}\n.imn-ms-keyInput .imn-ms-keyInputFilled { padding-right: 40px; }\n.imn-ms-keyToggle {\n  position: absolute;\n  inset: 1px 1px 1px auto;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 32px;\n  padding: 0;\n  border: none;\n  border-radius: var(--dsw-radius-md);\n  background: none;\n  color: var(--dsw-alias-label-secondary);\n  cursor: pointer;\n}\n.imn .imn-ms-keyToggle:focus-visible {\n  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));\n  outline-offset: -2px;\n}\n\n.imn-ms-helpButton {\n  width: 16px;\n  height: 16px;\n  padding: 0;\n  border: 0.5px solid var(--dsw-alias-border-l3);\n  border-radius: 50%;\n  corner-shape: round;\n  background: transparent;\n  color: var(--dsw-alias-label-tertiary);\n  font: inherit;\n  font-size: 11px;\n  line-height: 15px;\n  text-align: center;\n  cursor: help;\n}\n\n.imn-ms-helpButton:focus-visible {\n  color: var(--dsw-alias-label-primary);\n  border-color: var(--dsw-alias-label-tertiary);\n}\n\n@media (hover: hover) {\n  .imn-ms-helpButton:hover {\n    color: var(--dsw-alias-label-primary);\n    border-color: var(--dsw-alias-label-tertiary);\n  }\n}\n\n\n.imn-ms-linkButton {\n  box-sizing: border-box;\n  display: inline-flex;\n  align-items: center;\n  height: 28px;\n  padding: 0 10px;\n  border: none;\n  border-radius: var(--dsw-radius-sm);\n  background: transparent;\n  color: var(--dsw-alias-label-tertiary);\n  font: inherit;\n  font-size: 12px;\n  line-height: 18px;\n  cursor: pointer;\n}\n\n@media (hover: hover) {\n  .imn-ms-linkButton:hover:not(:disabled) {\n    background: var(--dsw-alias-interactive-bg-hover);\n    color: var(--dsw-alias-label-secondary);\n  }\n}\n\n\n.imn-ms-modelCatalog {\n  position: relative;\n  display: flex;\n  flex-direction: column;\n  gap: 12px;\n  padding-top: 12px;\n  border-top: 0.5px solid var(--dsw-alias-border-l2);\n}\n\n.imn-ms-foldToggle,\n.imn-ms-modelCatalogTitle {\n  font: inherit;\n  font-size: 13px;\n  line-height: 20px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-primary);\n}\n\n.imn-ms-foldToggle {\n  display: inline-flex;\n  align-items: center;\n  gap: 2px;\n  margin-left: -4px;\n  padding: 2px 2px 2px 4px;\n  border: none;\n  border-radius: var(--dsw-radius-sm);\n  background: transparent;\n  cursor: pointer;\n}\n\n.imn-ms-modelCatalogMeta,\n.imn-ms-modelEmpty {\n  margin: 0;\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.imn-ms-modelList {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n}\n\n.imn-ms-modelListHead {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  justify-content: space-between;\n  gap: 4px 8px;\n  min-height: 28px;\n}\n\n.imn-ms-modelEntry {\n  container: imn-model-row / inline-size;\n  position: relative;\n  border: 0.5px solid var(--dsw-alias-border-l4);\n  border-radius: var(--dsw-radius-lg);\n  padding: 6px 6px 6px 12px;\n}\n\n.imn-ms-modelEntry[data-invalid]:not(:has(> .imn-ms-modelRow[data-expanded])),\n.imn-ms-input[aria-invalid='true'] {\n  border-color: var(--dsw-alias-state-error-primary);\n}\n\n.imn-ms-modelEntry[draggable='true'] {\n  cursor: grab;\n}\n\n.imn-ms-modelGrip {\n  position: absolute;\n  top: 50%;\n  left: 6px;\n  display: inline-flex;\n  color: var(--dsw-alias-label-tertiary);\n  opacity: 0;\n  pointer-events: none;\n  transform: translateY(-50%);\n}\n\n.imn-ms-modelEntry[data-dragging] > .imn-ms-modelGrip,\n.imn-ms-modelDragPreview .imn-ms-modelGrip {\n  opacity: 1;\n}\n\n.imn-ms-modelRow {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr)) 28px 28px;\n  align-items: center;\n  gap: 6px;\n}\n\n.imn-ms-modelRow[data-expanded] {\n  align-items: start;\n}\n\n.imn-ms-modelRow[data-expanded] > .imn-ms-iconButton {\n  margin-top: 24px;\n}\n\n.imn-ms-modelSummary {\n  grid-column: 1 / 3;\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  min-width: 0;\n  min-height: 32px;\n  padding-left: 10px;\n}\n\n.imn-ms-modelSummaryId,\n.imn-ms-modelSummaryName {\n  flex: 0 1 auto;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.imn-ms-modelSummaryId {\n  font-size: 14px;\n  line-height: 22px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.imn-ms-modelSummaryId[data-unnamed],\n.imn-ms-modelHint {\n  color: var(--dsw-alias-label-tertiary);\n}\n\n.imn-ms-modelHint {\n  grid-column: 1 / -1;\n  margin: 0;\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.imn-ms-modelSummaryName {\n  font-size: 13px;\n  line-height: 20px;\n  color: var(--dsw-alias-label-secondary);\n}\n\n@media (hover: hover) {\n  .imn-ms-modelEntry:hover > .imn-ms-modelGrip { opacity: 1; }\n  .imn-ms-modelEntry:has(.imn-ms-modelSummary:hover) {\n    background: var(--dsw-alias-interactive-bg-hover);\n  }\n}\n\n@container imn-model-row (max-width: 440px) {\n  .imn-ms-modelRow {\n    grid-template-columns: minmax(0, 1fr) 28px 28px;\n  }\n\n  .imn-ms-modelSummary { grid-column: 1; }\n  .imn-ms-modelSummaryName { display: none; }\n  .imn-ms-modelName {\n    grid-column: 1 / -1;\n    grid-row: 2;\n    padding-top: 6px;\n  }\n}\n\n.imn-ms-modelEntry[data-dragging] {\n  opacity: 0.5;\n}\n\n.imn-ms-modelEntry[data-drop-target] {\n  z-index: 1;\n}\n\n.imn-ms-modelDragPreview {\n  background: var(--dsw-alias-bg-module-platform);\n}\n\n/* Each row owns half of the 8px gap so native drops reach the insertion line. */\n.imn-ms-modelEntry::before,\n.imn-ms-modelEntry::after {\n  content: '';\n  position: absolute;\n  z-index: 1;\n  left: 0;\n  right: 0;\n  height: 4px;\n}\n\n.imn-ms-modelEntry::before {\n  top: -4px;\n}\n\n.imn-ms-modelEntry::after {\n  bottom: -4px;\n}\n\n.imn-ms-modelEntry[data-drop-target='before']::before,\n.imn-ms-modelEntry[data-drop-target='after']::after {\n  height: 12px;\n  background:\n    linear-gradient(\n      55deg,\n      transparent calc(50% - 1px),\n      var(--dsw-alias-state-business-primary) calc(50% - 1px) calc(50% + 1px),\n      transparent calc(50% + 1px)\n    ) 0 0 / 5px 7px no-repeat,\n    linear-gradient(\n      125deg,\n      transparent calc(50% - 1px),\n      var(--dsw-alias-state-business-primary) calc(50% - 1px) calc(50% + 1px),\n      transparent calc(50% + 1px)\n    ) 0 5px / 5px 7px no-repeat,\n    linear-gradient(\n      var(--dsw-alias-state-business-primary) 0 0\n    ) 4px 5px / calc(100% - 4px) 2px no-repeat;\n}\n\n.imn-ms-modelEntry[data-drop-target='before']::before {\n  top: -10px;\n}\n\n.imn-ms-modelEntry[data-drop-target='after']::after {\n  bottom: -10px;\n}\n\n/* Square, label-free affordances: the row's own inputs carry the meaning, so\n   the actions stay glyphs and announce themselves through aria-label. */\n.imn-ms-iconButton {\n  box-sizing: border-box;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 28px;\n  height: 28px;\n  border: none;\n  border-radius: var(--dsw-radius-sm);\n  background: transparent;\n  color: var(--dsw-alias-label-tertiary);\n  cursor: pointer;\n}\n\n@media (hover: hover) {\n  .imn-ms-iconButton:hover:not(:disabled) {\n    background: var(--dsw-alias-interactive-bg-hover);\n    color: var(--dsw-alias-label-primary);\n  }\n}\n\n.imn-ms-iconButton:disabled {\n  cursor: default;\n  opacity: 0.4;\n}\n\n/* The delete glyph keeps the danger tint the rest of the section uses. */\n@media (hover: hover) {\n  .imn-ms-iconButtonDanger:hover:not(:disabled) {\n    background: var(--dsw-alias-interactive-bg-hover-danger);\n    color: var(--dsw-alias-state-error-primary);\n  }\n}\n\n.imn-ms-modelAdvanced {\n  display: grid;\n  grid-column: 1 / -1;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  row-gap: 16px;\n  padding: 10px 0 6px;\n}\n\n\n.imn-ms-modelField {\n  display: flex;\n  flex-direction: column;\n  min-width: 0;\n  gap: 4px;\n}\n\n.imn-ms-modelTypes {\n  grid-column: 1 / -1;\n  display: flex;\n  flex-wrap: wrap;\n  gap: 8px 32px;\n}\n\n.imn-ms-modelTypes fieldset {\n  min-width: 0;\n  margin: 0;\n  padding: 0;\n  border: none;\n}\n\n.imn-ms-modelTypes legend {\n  padding: 0;\n  margin-bottom: 4px;\n}\n\n.imn-ms-modelInputChoices {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 16px;\n  min-height: 32px;\n  align-items: center;\n}\n\n.imn-ms-modelFieldLabel {\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.imn-ms-modelReasoning {\n  grid-column: 1 / -1;\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  min-width: 0;\n}\n\n.imn-ms-modelReasoningLabel {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n}\n\n.imn-ms-modelReasoningHead {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n}\n\n.imn-ms-modelReasoningRow {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) auto;\n  align-items: center;\n  gap: 6px;\n}\n\n.imn-ms-modelReasoningRow .imn-ms-error {\n  grid-column: 1 / -1;\n}\n\n.imn-ms-modelEmpty {\n  padding: 12px;\n  border: 1px dashed var(--dsw-alias-border-l3);\n  border-radius: var(--dsw-radius-lg);\n  text-align: center;\n}\n\n.imn-ms-addModelButton {\n  box-sizing: border-box;\n  align-self: flex-start;\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  height: 28px;\n  padding: 0 10px;\n  border: 0.5px solid var(--dsw-alias-border-l3);\n  border-radius: var(--dsw-radius-sm);\n  background: transparent;\n  color: var(--dsw-alias-label-primary);\n  font: inherit;\n  font-size: 12px;\n  line-height: 18px;\n  cursor: pointer;\n}\n\n@media (hover: hover) {\n  .imn-ms-addModelButton:hover:not(:disabled) {\n    background: var(--dsw-alias-interactive-bg-hover);\n  }\n}\n\n.imn-ms-input {\n  box-sizing: border-box;\n  min-width: 0;\n  width: 100%;\n  height: 32px;\n  padding: 0 10px;\n  border: 0.5px solid var(--dsw-alias-border-l4);\n  border-radius: var(--dsw-radius-md);\n  font: inherit;\n  font-size: 14px;\n  line-height: 22px;\n  background: var(--dsw-alias-bg-layer-1);\n  color: var(--dsw-alias-label-primary);\n}\n\n/* Enum pickers hold a handful of short options; a field-width dropdown reads\n   as a text field the user is expected to fill. */\nselect.imn-ms-input {\n  max-width: 240px;\n  cursor: pointer;\n}\n\n.imn-ms-input:focus {\n  outline: none;\n  border-color: var(--dsw-alias-state-business-primary);\n}\n\n.imn-ms-input::placeholder {\n  color: var(--dsw-alias-label-dimmed);\n}\n\n.imn-ms-input:disabled {\n  opacity: 0.6;\n  cursor: default;\n}\n\n\n.imn-ms-selectInput {\n  appearance: none;\n  padding-right: 32px;\n  /* Data-URI SVGs cannot resolve CSS variables; #81858C is the caption gray\n     shared by both themes. */\n  background-image: url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5' stroke='%2381858C' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E\");\n  background-repeat: no-repeat;\n  background-position: right 12px center;\n  background-size: 12px 12px;\n}\n\n.imn-ms-error {\n  margin: 0;\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-state-error-primary);\n}\n\n\n.imn-ms-fetchDialog {\n  max-width: 520px;\n\n  /* The candidate list scrolls inside this dialog, an elevated surface, so the\n     scrollbar indirection is rebound here rather than on the scrolling child:\n     the elevation choice belongs with the surface and inherits down (see\n     ui-theme styles/scrollbar.imn-ms-css for the contract). */\n  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);\n  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);\n}\n\n.imn-ms-candidateToolbar {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  margin-bottom: 6px;\n}\n\n.imn-ms-candidateSearch {\n  min-width: 0;\n  flex: 1 1 240px;\n}\n\n.imn-ms-candidateList {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n  max-height: 320px;\n  margin: 0;\n  overflow-y: auto;\n  padding: 0;\n  list-style: none;\n}\n\n.imn-ms-candidate {\n  border-radius: var(--dsw-radius-md);\n}\n\n.imn-ms-candidateLabel {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  padding: 6px 8px;\n  cursor: pointer;\n}\n\n.imn-ms-candidateId {\n  flex: 1 1 auto;\n  min-width: 0;\n  font-family: var(--ds-font-family-code);\n  font-size: 13px;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.imn-ms-candidateEmpty {\n  margin: 24px 0;\n  color: var(--dsw-alias-label-secondary);\n  font-size: 13px;\n  line-height: 20px;\n  text-align: center;\n}\n\n/* Media fields use the same labels, inputs and spacing as model rows. */\n.imn-ms-mediaEditor { grid-column: 1 / -1; padding: 6px 0; }\n.imn-ms-mediaStack {\n  display: flex;\n  flex-direction: column;\n  min-width: 0;\n  gap: 12px;\n  overflow-wrap: anywhere;\n}\n.imn-ms-mediaGrid {\n  display: grid;\n  grid-template-columns: repeat(auto-fit, minmax(min(100%, 176px), 1fr));\n  align-items: end;\n  gap: 8px 12px;\n  min-width: 0;\n}\n.imn-ms-mediaPresetRow {\n  display: flex;\n  align-items: end;\n  flex-wrap: wrap;\n  gap: 8px 12px;\n}\n.imn-ms-mediaPresetRow .imn-ms-modelField { flex: 1 1 180px; }\n.imn-ms-mediaPresetRow .imn-ms-addModelButton { align-self: end; height: 32px; }\n.imn-ms-mediaStack .imn-ms-modelInputChoices { gap: 8px 16px; }\n.imn-ms-optionHint { display: inline-flex; align-items: center; max-width: 100%; }\n.imn-ms-optionHint[data-disabled] > * { pointer-events: none; }\n.imn-ms-mediaDetails { border-top: 0.5px solid var(--dsw-alias-border-l2); }\n.imn-ms-mediaDetails summary {\n  width: fit-content;\n  padding: 8px 0;\n  font-size: 13px;\n  line-height: 20px;\n  font-weight: 500;\n  cursor: pointer;\n}\n.imn-ms-mediaDetails summary:focus-visible { border-radius: var(--dsw-radius-sm); }\n.imn-ms-mediaStack .imn-ms-error { overflow-wrap: anywhere; }\n.imn-ms-mediaEditor .imn-ms-helpButton { flex: none; }\n.imn-ms-mediaEditor .imn-ms-modelReasoningHead > :last-child { flex: none; }\n.imn-ms-customProtocol { margin-top: 2px; }\n.imn-ms-customProtocolBody { padding: 4px 0 8px; }\n.imn-ms-mediaDetails summary .imn-ms-helpButton { margin-left: 6px; }\n.imn-ms-extensionRow { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; gap: 8px 12px; }\n.imn-ms-extensionRow + .imn-ms-extensionRow { border-top: 0.5px solid var(--dsw-alias-border-l2); padding-top: 12px; }\n.imn-ms-extensionRow .imn-ms-linkButton { justify-self: end; grid-column: -2 / -1; }\n.imn-ms-extensionList > .imn-ms-linkButton { align-self: start; }\n.imn-ms-customRoute { display: grid; grid-template-columns: minmax(112px, .35fr) minmax(0, 1fr); gap: 8px 12px; }\n.imn-ms-customProtocolJson { min-height: 112px; height: auto; padding: 6px 10px; font-family: var(--ds-font-family-code); font-size: 13px; line-height: 18px; resize: vertical; }\n.imn-ms-mediaGrid select.imn-ms-input,\n.imn-ms-mediaPresetRow select.imn-ms-input,\n.imn-ms-fetchDialog select.imn-ms-input { max-width: 100%; }\n.imn-ms-fetchDialog .imn-ms-presetJson {\n  height: auto;\n  min-height: 96px;\n  padding: 6px 10px;\n  font-family: var(--ds-font-family-code);\n  font-size: 13px;\n  line-height: 18px;\n  resize: vertical;\n}\n.imn-ms-fetchDialog .imn-ms-modelField + .imn-ms-candidateToolbar { margin-top: 12px; }\n.imn-ms-fetchDialog .imn-ms-candidateList { max-height: min(320px, 42dvh); }\n.imn-ms-fetchDialog .imn-ms-mediaStack .imn-ms-candidateList { max-height: min(240px, 28dvh); }\n.imn-ms-fetchDialog :is(button,input,select,textarea):focus-visible {\n  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));\n  outline-offset: -2px;\n}\n.imn-editor summary { scroll-margin-block-end: 84px; }\n@container imn-model-row (max-width: 320px) {\n  .imn-ms-mediaGrid, .imn-ms-customRoute, .imn-ms-extensionRow { grid-template-columns: minmax(0, 1fr); }\n  .imn-ms-mediaStack .imn-ms-modelTypes { gap: 8px 12px; }\n}\n@media (pointer: coarse) {\n  .imn-editor :is(.imn-ms-input,.imn-input), .imn-ms-fetchDialog .imn-ms-input { font-size: 16px; min-height: 36px; }\n  .imn-ms-mediaDetails summary, .imn-ms-modelListHead button { min-height: 36px; }\n}\n" + "\n/* Follow the DSH ToolRow type scale; only use material for thumbnails and details. */\n.imn-tool,.imn-tool-viewer {\n  --imn-tool-muted:var(--dsw-alias-label-secondary);\n  --imn-tool-surface:var(--dsw-alias-markdown-code-block-bg,var(--dsw-alias-bg-layer-1));\n  --imn-tool-line:calc(24px + var(--dsh-content-font-delta,0px));\n  color:var(--imn-tool-muted);font-family:inherit;min-width:0;\n  font-size:var(--dsh-content-font-size-secondary,13px);\n}\n.imn-tool *,.imn-tool-viewer *{box-sizing:border-box}\n.imn-tool :focus-visible,.imn-tool-viewer :focus-visible{\n  outline:2px solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:1px;\n}\n.imn-tool-head {position:relative;display:flex;align-items:center;gap:4px;min-width:0}\n.imn-tool-live{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden;white-space:nowrap}\n.imn-tool-row {\n  display:flex;align-items:center;min-width:0;flex:1;padding:0 4px 0 0;margin:0;border:0;\n  border-radius:var(--dsw-radius-sm,6px);background:transparent;color:var(--dsw-alias-label-tertiary,var(--imn-tool-muted));\n  font:inherit;text-align:start;min-height:var(--imn-tool-line);line-height:var(--imn-tool-line);\n}\nbutton.imn-tool-row{cursor:pointer}\n.imn-tool-leading{display:flex;align-items:center;justify-content:center;margin-inline-end:6px;flex:none}\n.imn-tool-leading svg{width:calc(16px + var(--dsh-content-font-delta,0px));height:calc(16px + var(--dsh-content-font-delta,0px))}\n.imn-tool-dot{flex:none;width:2px;height:2px;margin-inline:8px;background:var(--dsw-alias-label-caption);border-radius:50%}\n.imn-tool-title{font-weight:400;max-width:58%;min-width:0}\n.imn-tool-title,.imn-tool-summary{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.imn-tool-summary{min-width:0}\n.imn-tool-arrow{display:flex;align-items:center;flex:none;margin-inline-start:4px}\n.imn-tool-head[data-error] .imn-tool-summary,.imn-tool-error{color:var(--dsw-alias-state-error-primary)}\n.imn-tool-head[data-warning] .imn-tool-summary,.imn-tool-warning{color:var(--dsw-alias-state-warn-primary)}\n.imn-tool-warning{margin:4px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5}\n.imn-tool-action,.imn-tool-viewerButton{\n  display:inline-flex;align-items:center;justify-content:center;gap:4px;flex:none;min-height:24px;\n  max-width:100%;padding:0 6px;border:0;border-radius:var(--dsw-radius-sm,6px);\n  color:inherit;background:transparent;font:inherit;text-decoration:none;cursor:pointer;\n}\n.imn-tool-action:disabled{opacity:.6;cursor:default}\n.imn-tool-body{margin:4px 0 6px 22px;min-width:0}\n.imn-tool-assets,.imn-tool-frames{display:flex;align-items:flex-start;gap:8px;flex-wrap:wrap;list-style:none;padding:0;margin:0}\n.imn-tool-asset{display:flex;align-items:center;gap:10px;min-width:0}\n.imn-tool-meta{font-size:12px;line-height:1.5;overflow-wrap:anywhere}\n.imn-tool-thumb{\n  display:flex;flex-direction:column;align-items:center;gap:3px;padding:0;border:0;\n  background:transparent;color:inherit;font:inherit;cursor:zoom-in;\n  border-radius:var(--dsw-radius-md,8px);\n}\n.imn-tool-thumb:disabled{cursor:default}\n.imn-tool-square{\n  position:relative;display:grid;place-items:center;width:64px;height:64px;overflow:hidden;\n  border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md,8px);background:var(--imn-tool-surface);\n}\n.imn-tool-square img{width:100%;height:100%;object-fit:cover;display:block}\n.imn-tool-motion{position:absolute;inset:0;opacity:0}\n.imn-tool-motion[data-ready]{opacity:1}\n@media(prefers-reduced-motion:reduce){.imn-tool-motion[data-ready]{opacity:0}}\n.imn-tool-number{\n  position:absolute;inset:auto auto 3px 3px;min-width:16px;line-height:16px;padding:0 3px;\n  border-radius:4px;text-align:center;font-size:10px;font-variant-numeric:tabular-nums;\n  background:rgba(0,0,0,.72);color:#fff;\n}\n.imn-tool-thumb[data-frame] .imn-tool-square{width:56px;height:56px}\n.imn-tool-frameState{font-size:10px;line-height:1.2;max-width:100%;padding:2px;overflow-wrap:anywhere}\n.imn-tool-time{font-size:11px;line-height:16px;white-space:nowrap;font-variant-numeric:tabular-nums}\n.imn-tool-frames,.imn-tool-error{\n  width:fit-content;max-width:100%;border:.5px solid var(--dsw-alias-border-l1);\n  border-radius:var(--dsw-radius-lg,10px);background:var(--imn-tool-surface);padding:8px;\n}\n.imn-tool-error{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}\n.imn-tool-viewer{\n  width:fit-content;max-width:min(960px,calc(100% - 24px));max-height:calc(100dvh - 24px);\n  margin:auto;padding:0;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-xl,14px);\n  background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);\n}\n.imn-tool-viewer::backdrop{background:rgba(0,0,0,.55)}\n.imn-tool-viewerInner{padding:8px;min-width:0}\n.imn-tool-viewerTop,.imn-tool-viewerNav{display:flex;align-items:center;gap:4px}\n.imn-tool-viewerTop h2{flex:1;min-width:0;margin:0 4px;font-size:inherit;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.imn-tool-viewerButton{width:32px;height:32px}\n.imn-tool-stage{display:grid;place-items:center;min-width:min(280px,calc(100vw - 44px));margin-top:6px;background:var(--imn-tool-surface);border-radius:var(--dsw-radius-md,8px);overflow:hidden}\n.imn-tool-stage img{display:block;width:auto;height:auto;max-width:100%;max-height:calc(100dvh - 118px);object-fit:contain}\n.imn-tool-viewer[data-video]{width:min(860px,calc(100% - 24px))}\n.imn-tool-stage video{display:block;width:100%;min-width:0;max-height:calc(100dvh - 118px);object-fit:contain;background:#000}\n.imn-tool-layers{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;max-height:25dvh;overflow:auto;padding:2px}\n.imn-tool-layers .imn-tool-action{min-height:32px}\n.imn-tool-viewer[data-gallery]{width:min(860px,calc(100% - 24px))}\n.imn-tool-viewer[data-gallery] .imn-tool-stage{height:min(580px,calc(100dvh - 118px));min-width:0;grid-template: minmax(0,1fr) / minmax(0,1fr)}\n.imn-tool-viewer[data-gallery] .imn-tool-stage img{width:100%;height:100%}\n.imn-tool-stage p{padding:12px;overflow-wrap:anywhere}\n.imn-tool-viewerNav{justify-content:center;margin-top:6px;font-variant-numeric:tabular-nums}\n@media(hover:hover){\n  button.imn-tool-row:hover,.imn-tool-action:not(:disabled):hover,.imn-tool-viewerButton:hover{background:var(--dsw-alias-interactive-bg-hover)}\n  .imn-tool-thumb:not(:disabled):hover .imn-tool-square{border-color:var(--dsw-alias-label-caption)}\n}\n";
   const post=body=>({method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
   async function request(path,init){
     const response=await fetch(base+path,{cache:'no-store',credentials:'same-origin',...init});
@@ -149,10 +354,14 @@ function resolveProfile(model,protocol='openai') {
   const button=(label,click,disabled=false,className='')=>h('button',{type:'button',className,disabled,onClick:click},label);
   const field=(label,value,change,props={})=>h('label',{className:'imn-field'},label,h('input',{className:'imn-input',type:'text',value:value??'',onChange:e=>change(e.target.value),...props}));
   const check=(label,checked,change,disabled=false)=>h('label',{key:label,className:'imn-check'},h('input',{type:'checkbox',checked,disabled,onChange:e=>change(e.target.checked)}),label);
-  // Lucide image, check, chevron-* (ISC). Glyphs inherit the DSH trigger color.
+  // Lucide image, video, check, chevron-* (ISC). Glyphs inherit the DSH trigger color.
   function glyph(name,size=16,className){
     const paths={'image-off':'m2 2 20 20M10.41 10.41a2 2 0 1 1-2.83-2.83m5.92 5.92L6 21m12-9 3 3M3.59 3.59A2 2 0 0 0 3 5v14a2 2 0 0 0 2 2h14c.55 0 1.052-.22 1.41-.59M21 15V5a2 2 0 0 0-2-2H9',check:'M20 6L9 17l-5-5',down:'m6 9 6 6 6-6',right:'m9 18 6-6-6-6',left:'m15 18-6-6 6-6'};
-    return h('svg',{className,width:size,height:size,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',strokeWidth:2,strokeLinecap:'round',strokeLinejoin:'round','aria-hidden':true},name==='image'?h('g',null,h('rect',{x:3,y:3,width:18,height:18,rx:2}),h('circle',{cx:9,cy:9,r:2}),h('path',{d:'m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21'})):h('path',{d:paths[name]}));
+    paths['video-off']='M10.66 6H14a2 2 0 0 1 2 2v2.5l5.248-3.062A.5.5 0 0 1 22 7.87v8.196M16 16a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h2M2 2l20 20';
+    const svg=(...children)=>h('svg',{className,width:size,height:size,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',strokeWidth:2,strokeLinecap:'round',strokeLinejoin:'round','aria-hidden':true},...children);
+    if(name==='video')return svg(h('rect',{x:2,y:6,width:14,height:12,rx:2}),h('path',{d:'m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5'}));
+    if(name==='image')return svg(h('rect',{x:3,y:3,width:18,height:18,rx:2}),h('circle',{cx:9,cy:9,r:2}),h('path',{d:'m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21'}));
+    return svg(h('path',{d:paths[name]}));
   }
   return {inject:['slots','locale'],apply(ctx){
     const t=(zh,en)=>ctx.locale.resolveText({zh,en});
@@ -234,18 +443,23 @@ function createImagenModelSelect({ R, ui, createPortal, t: text, glyph }) {
     const label = (zh, en) => typeof text === 'function' ? text(zh, en) : en;
     const clsx = (...parts) => parts.filter(Boolean).join(' ');
     const names = {
-        model: () => label('媒体模型', 'Media model'), resolution: () => label('分辨率', 'Resolution'),
+        model: kind => kind === 'video' ? label('视频模型', 'Video model') : label('图片模型', 'Image model'), resolution: () => label('分辨率', 'Resolution'),
         off: () => label('关闭生成', 'Media off'), search: () => label('搜索模型', 'Search models'),
         clear: () => label('清除搜索', 'Clear search'), noResults: () => label('没有匹配的模型', 'No matching models'),
         empty: () => label('请在「插件 → Imagen → 配置」中添加模型或工作流', 'Add a model or workflow in Plugins → Imagen → Configuration'),
         loading: () => label('正在读取…', 'Loading…'), retry: () => label('重试', 'Retry'),
     };
-    return function ImagenModelSelect({ models = [], selected = null, onSelect = () => {}, onOpen = () => {}, loading = false, error = null, onRetry = () => {}, sessionId }) {
+    return function ImagenModelSelect({ models = [], selected = null, onSelect = () => {}, onOpen = () => {}, loading = false, error = null, onRetry = () => {}, sessionId, mediaType = 'image' }) {
         const [open, setOpen] = useState(false), [pane, setPane] = useState('root'), [query, setQuery] = useState(''), [highlightedIndex, setHighlightedIndex] = useState(null);
         const rootRef = useRef(null), triggerRef = useRef(null), searchRef = useRef(null), menuRef = useRef(null), groupsRef = useRef(null), rowRefs = useRef([]);
         const id = useId().replaceAll(':', '');
         const anchorStyle = { '--dsh-model-anchor': `--dsh-model-${id}` };
-        const available = useMemo(() => Array.isArray(models) ? models.filter(model => model && model.id !== 'off') : [], [models]);
+        const available = useMemo(() => Array.isArray(models) ? models.filter(model => {
+            if (!model || model.id === 'off') return false;
+            const outputs = model.outputTypes ?? model.capabilities?.outputTypes;
+            const isVideo = model.kind !== 'comfy' && (model.mediaType === 'video' || outputs?.includes('video') || ['video', 'grok-video', 'seedance-ark', 'minimax-video-v2', 'happywan-dashscope'].includes(model.protocol));
+            return mediaType === 'video' ? isVideo : !isVideo;
+        }) : [], [models, mediaType]);
         const showSearch = available.length > 4;
         const active = available.find(model => model.id === selected?.id);
         const selectedOff = selected?.id === 'off';
@@ -279,7 +493,7 @@ function createImagenModelSelect({ R, ui, createPortal, t: text, glyph }) {
         const choices = tiers;
         const currentTier = choices.includes(selected?.resolution) ? selected.resolution : defaultTier(active);
         const currentLabel = currentTier;
-        const displayName = active?.name || (selectedOff ? names.off() : names.model());
+        const displayName = active?.name || (selectedOff ? names.off() : names.model(mediaType));
         const mode = active ? 'active' : selectedOff ? 'off' : loading ? 'loading' : 'off';
         const close = (restoreFocus = false) => {
             setOpen(false);
@@ -406,16 +620,17 @@ function createImagenModelSelect({ R, ui, createPortal, t: text, glyph }) {
             }
         };
         let rowIndex = 0;
-        const currentAria = loading && !active && !selectedOff ? names.loading() : `${names.model()} · ${displayName}${hasResolution ? ` · ${currentLabel}` : ''}`;
-        const menu = open && R.createElement(MenuSurface, { ref: menuRef, id: `${id}-menu`, className: 'imn-ms-menu', style: anchorStyle, role: pane === 'model' ? 'group' : 'menu', 'aria-label': pane === 'resolution' ? names.resolution() : names.model(), 'aria-busy': loading },
+        const status = active ? displayName : mode === 'loading' ? names.loading() : label('已关闭', 'Off');
+        const currentAria = `${names.model(mediaType)} · ${status}${hasResolution ? ` · ${currentLabel}` : ''}`;
+        const menu = open && R.createElement(MenuSurface, { ref: menuRef, id: `${id}-menu`, className: 'imn-ms-menu', style: anchorStyle, role: pane === 'model' ? 'group' : 'menu', 'aria-label': pane === 'resolution' ? names.resolution() : names.model(mediaType), 'aria-busy': loading },
             pane === 'root' && R.createElement(R.Fragment, null,
-                R.createElement('button', { type: 'button', role: 'menuitem', className: 'imn-ms-cell', onClick: () => drill('model') }, R.createElement('span', { className: 'imn-ms-cellLabel' }, names.model()), R.createElement('span', { className: 'imn-ms-cellValue' }, displayName), R.createElement(IconChevronRightOutlineRegular, { className: 'imn-ms-cellChevron' })),
+                R.createElement('button', { type: 'button', role: 'menuitem', className: 'imn-ms-cell', onClick: () => drill('model') }, R.createElement('span', { className: 'imn-ms-cellLabel' }, names.model(mediaType)), R.createElement('span', { className: 'imn-ms-cellValue' }, displayName), R.createElement(IconChevronRightOutlineRegular, { className: 'imn-ms-cellChevron' })),
                 hasResolution && R.createElement('button', { type: 'button', role: 'menuitem', className: 'imn-ms-cell', onClick: () => drill('resolution') }, R.createElement('span', { className: 'imn-ms-cellLabel' }, names.resolution()), R.createElement('span', { className: 'imn-ms-cellValue' }, currentLabel), R.createElement(IconChevronRightOutlineRegular, { className: 'imn-ms-cellChevron' }))),
             pane === 'model' && R.createElement(R.Fragment, null,
                 showSearch && R.createElement('div', { className: 'imn-ms-searchRow' }, R.createElement(Input, { ref: searchRef, className: clsx('imn-ms-search', query && 'imn-ms-searchWithQuery'), type: 'text', role: 'searchbox', 'aria-controls': `${id}-models`, 'aria-activedescendant': activeIndex >= 0 ? `${id}-model-${activeIndex}` : undefined, 'aria-label': names.search(), placeholder: names.search(), value: query, readOnly: loading, onChange: event => changeQuery(event.target.value) }), query && R.createElement('button', { type: 'button', className: 'imn-ms-searchClear', 'aria-label': names.clear(), disabled: loading, onClick: () => { changeQuery(''); searchRef.current?.focus(); } }, R.createElement(IconCloseFillRegular, null))),
                 loading && R.createElement('div', { className: 'imn-ms-status', role: 'status' }, names.loading()),
                 error && R.createElement('div', { className: 'imn-ms-error', role: 'alert' }, R.createElement('span', null, typeof error === 'string' ? error : error.message || String(error)), R.createElement('button', { type: 'button', className: 'imn-ms-retry', onClick: onRetry }, names.retry())),
-                R.createElement('div', { ref: groupsRef, id: `${id}-models`, className: clsx('imn-ms-groups', 'scrollable'), role: 'menu', 'aria-label': names.model(), hidden: !visibleModels.length }, groups.map(group => {
+                R.createElement('div', { ref: groupsRef, id: `${id}-models`, className: clsx('imn-ms-groups', 'scrollable'), role: 'menu', 'aria-label': names.model(mediaType), hidden: !visibleModels.length }, groups.map(group => {
                     const items = group.models.map(model => {
                         const index = rowIndex++, isSelected = selected?.id === model.id;
                         return R.createElement('button', { ref: node => { rowRefs.current[index] = node; }, key: model.id, id: `${id}-model-${index}`, type: 'button', role: 'menuitemradio', 'aria-checked': isSelected, tabIndex: showSearch ? -1 : 0, 'data-highlighted': index === activeIndex ? '' : undefined, className: clsx('imn-ms-option', 'imn-ms-modelOption', isSelected && 'imn-ms-selected', index === activeIndex && 'imn-ms-optionActive'), disabled: loading, title: model.name, onFocus: () => setHighlightedIndex(index), onMouseMove: () => {
@@ -432,7 +647,7 @@ function createImagenModelSelect({ R, ui, createPortal, t: text, glyph }) {
                 R.createElement('div', { className: clsx('imn-ms-groups', 'scrollable') }, ...choices.map(resolution => R.createElement('button', { key: resolution, type: 'button', role: 'menuitemradio', 'aria-checked': currentTier === resolution, className: clsx('imn-ms-option', currentTier === resolution && 'imn-ms-selected'), disabled: loading, onClick: () => chooseResolution(resolution) }, R.createElement('span', { className: 'imn-ms-optionCopy' }, R.createElement('span', { className: 'imn-ms-modelName' }, resolution)), R.createElement('span', { className: 'imn-ms-check' }, currentTier === resolution ? R.createElement(IconCheckOutlineRegular, null) : null))))));
         return R.createElement('div', { ref: rootRef, className: clsx('imn-ms-root', 'imn-composer'), 'data-state': mode, onKeyDown, onBlur: event => { if (event.relatedTarget instanceof Node && (rootRef.current?.contains(event.relatedTarget) || menuRef.current?.contains(event.relatedTarget))) return; close(); } },
             R.createElement('button', { ref: triggerRef, type: 'button', className: 'imn-ms-trigger', 'data-state': mode, style: anchorStyle, 'aria-label': currentAria, 'aria-haspopup': 'menu', 'aria-expanded': open, 'aria-controls': open ? `${id}-menu` : undefined, title: currentAria, 'aria-busy': loading, onClick: () => open ? close(true) : enter() },
-                glyph(mode === 'off' ? 'image-off' : 'image', 16, 'imn-ms-triggerIcon'),
+                glyph(mode === 'off' ? `${mediaType}-off` : mediaType, 16, 'imn-ms-triggerIcon'),
                 R.createElement('span', { className: 'imn-ms-triggerLabel' }, displayName),
                 hasResolution && !!currentTier && R.createElement('span', { className: 'imn-ms-triggerEffort' }, currentTier),
                 loading ? R.createElement(StateDot, { state: 'ongoing' }) : R.createElement(IconChevronDownOutlineRegular, { className: clsx('imn-ms-chevron', open && 'imn-ms-chevronOpen') })),
@@ -490,10 +705,25 @@ function createImagenModelSelect({ R, ui, createPortal, t: text, glyph }) {
       }, [sessionId]);
       const state = snapshot?.sessionId === sessionId ? snapshot : null;
       const catalog = state?.catalog;
-      const models = catalog?.options.map(option => option.custom ? {...option, name:t('自定义工作流','Custom workflow')} : option);
-      return h(R.Fragment, null, sheet(), h(ModelSelect, {sessionId, models,
-        selected:catalog && {id:catalog.id || 'off', resolution:catalog.resolution || ''},
-        loading:state?.loading ?? !state, error:state?.error, onRetry:() => synchronize(), onSelect:synchronize, onOpen:() => synchronize(undefined,true)}));
+      // Newer hosts keep independent image/video catalogs while older hosts
+      // expose one flat options array. Keep both shapes here so the picker can
+      // be upgraded without making an existing session lose its selection.
+      const slotCatalog = slot => Array.isArray(catalog?.[slot]) ? {options:catalog[slot]} : catalog?.[slot] && typeof catalog[slot] === 'object' ? catalog[slot] : null;
+      const slotOptions = slot => slotCatalog(slot)?.options ?? catalog?.options ?? [];
+      const modelsFor = slot => slotOptions(slot).map(option => option.custom ? {...option, name:t('自定义工作流','Custom workflow')} : option);
+      const legacy = catalog && !catalog.image && !catalog.video ? {id:catalog.id || 'off',resolution:catalog.resolution || ''} : null;
+      const selection = slot => {
+        const scoped=slotCatalog(slot), selected=scoped?.selection ?? scoped;
+        return scoped ? {id:selected.id || 'off',resolution:selected.resolution || ''} : catalog?.[slot] ?? (slot === 'image' ? legacy : null);
+      };
+      const select = slot => choice => synchronize({...choice,slot});
+      return h(R.Fragment, null, sheet(),
+        h(ModelSelect, {sessionId, models:modelsFor('image'), mediaType:'image',
+          selected:selection('image'), loading:state?.loading ?? !state, error:state?.error,
+          onRetry:() => synchronize(), onSelect:select('image'), onOpen:() => synchronize(undefined,true)}),
+        h(ModelSelect, {sessionId, models:modelsFor('video'), mediaType:'video',
+          selected:selection('video'), loading:state?.loading ?? !state, error:state?.error,
+          onRetry:() => synchronize(), onSelect:select('video'), onOpen:() => synchronize(undefined,true)}));
     }
     function providerHeader({name, custom, credential, pendingApproval, editing, toggle, remove, notice}) {
       const edit=t('编辑','Edit');
@@ -572,37 +802,74 @@ function createImagenModelSelect({ R, ui, createPortal, t: text, glyph }) {
     const modelIdError = (row, rows) => !row.id.trim() ? t('请输入模型 ID。','Enter a model ID.') : rows.some(other=>other!==row && other.id.trim()===row.id.trim()) ? t('模型 ID 已存在。','This model ID is already listed.') : '';
 // Included in the settings factory. Presets are snapshots, never references to a
 // connection: copying one must not change its source or carry authentication.
-const protocolOptions=[['openai','OpenAI Images'],['gemini','Gemini'],['grok-image','Grok Images'],['grok-video','Grok Videos']];
+const protocolOptions=[[ 'openai',t('OpenAI Images · POST /images/generations','OpenAI Images · POST /images/generations')],['gemini',t('Gemini · POST /models/{model}:generateContent','Gemini · POST /models/{model}:generateContent')],['grok-image',t('Grok Images · POST /images/generations','Grok Images · POST /images/generations')],['grok-video',t('Grok Videos · POST /videos/generations','Grok Videos · POST /videos/generations')],['seedance',t('Seedance Ark · POST /contents/generations/tasks','Seedance Ark · POST /contents/generations/tasks')],['minimax',t('MiniMax V2 · POST /video_generation','MiniMax V2 · POST /video_generation')],['happywan',t('HappyWan · POST /services/aigc/video-generation/video-synthesis','HappyWan · POST /services/aigc/video-generation/video-synthesis')],
+  ['mode-video',t('视频 · POST /videos/generations（mode）','Video · POST /videos/generations (mode)')],['prediction-video',t('视频 · POST /model/generateVideo','Video · POST /model/generateVideo')],['prediction-image',t('图片 · POST /model/generateImage','Image · POST /model/generateImage')],
+  ['unified-video',t('视频 · POST /videos（input_references）','Video · POST /videos (input_references)')],['unified-image',t('图片 · POST /images（input_references）','Image · POST /images (input_references)')],['custom-image',t('自定义图片请求','Custom image request')],['custom',t('自定义视频请求','Custom video request')]];
+const extendedProtocols=new Set(['mode-video','prediction-video','prediction-image','unified-video','unified-image','custom-image','custom']);
+const mediaHelp=label=>h(ui.Tooltip,{label,side:'top',portal:true,openOnClick:true},h('button',{type:'button',className:ms('helpButton'),'aria-label':label},'?'));
+const protocolHelp={
+  openai:t('提交：POST {API 基础地址}/images/generations；带参考图或遮罩时改用 multipart POST {API 基础地址}/images/edits。图片直接返回。裸域名会自动补 /v1。','Submit: POST {API base}/images/generations; with references or a mask, multipart POST {API base}/images/edits. Images return directly. A bare domain gets /v1 automatically.'),
+  gemini:t('提交：POST {API 基础地址}/models/{model}:generateContent；图片在 contents.parts.inlineData 中，图片直接返回。裸域名会自动补 /v1beta。','Submit: POST {API base}/models/{model}:generateContent; images go in contents.parts.inlineData and return directly. A bare domain gets /v1beta automatically.'),
+  'grok-image':t('提交：无输入图时 POST {API 基础地址}/images/generations；带参考图时 multipart POST {API 基础地址}/images/edits。图片直接返回。裸域名会自动补 /v1。','Submit: POST {API base}/images/generations without input images; multipart POST {API base}/images/edits with references. Images return directly. A bare domain gets /v1 automatically.'),
+  'grok-video':t('提交：POST {API 基础地址}/videos/generations；JSON 字段含 model、prompt、image、last_frame、reference_images、keyframes。返回 request_id 后：GET {API 基础地址}/videos/{task_id}。裸域名会自动补 /v1。','Submit: POST {API base}/videos/generations; JSON fields include model, prompt, image, last_frame, reference_images and keyframes. Then GET {API base}/videos/{task_id} using request_id. A bare domain gets /v1 automatically.'),
+  seedance:t('提交：POST {API 基础地址}/contents/generations/tasks；JSON 用 content[]，role 区分 first_frame、last_frame、reference_image、video、audio。返回 id 后：GET {API 基础地址}/contents/generations/tasks/{task_id}。裸域名会自动补 /api/v3。','Submit: POST {API base}/contents/generations/tasks; JSON uses content[] with roles first_frame, last_frame, reference_image, video and audio. Then GET {API base}/contents/generations/tasks/{task_id} using id. A bare domain gets /api/v3 automatically.'),
+  minimax:t('提交：POST {API 基础地址}/video_generation；JSON 用 model、prompt 和 content[].type 区分素材。返回 task_id 后：GET {API 基础地址}/query/video_generation/{task_id}。裸域名会自动补 /v2。','Submit: POST {API base}/video_generation; JSON uses model, prompt and content[].type for media roles. Then GET {API base}/query/video_generation/{task_id} using task_id. A bare domain gets /v2 automatically.'),
+  happywan:t('提交：POST {API 基础地址}/services/aigc/video-generation/video-synthesis；设置 X-DashScope-Async: enable，媒体放在 input.media。返回 output.task_id 后：GET {API 基础地址}/tasks/{task_id}。裸域名会自动补 /api/v1。','Submit: POST {API base}/services/aigc/video-generation/video-synthesis with X-DashScope-Async: enable; media goes in input.media. Then GET {API base}/tasks/{task_id} using output.task_id. A bare domain gets /api/v1 automatically.'),
+  'mode-video':t('请求：POST {API 基础地址}/videos/generations；JSON 有 model、prompt、mode、素材字段。完成后：GET {API 基础地址}/videos/{task_id}。裸域名会自动补 /v1。','Request: POST {API base}/videos/generations; JSON has model, prompt, mode and media fields. Then GET {API base}/videos/{task_id}. A bare domain gets /v1 automatically.'),
+  'prediction-video':t('请求：POST {API 基础地址}/model/generateVideo；首尾帧字段为 image、last_image。返回任务 ID 后：GET {API 基础地址}/model/prediction/{task_id}。裸域名会自动补 /api/v1。','Request: POST {API base}/model/generateVideo; frame fields are image and last_image. Then GET {API base}/model/prediction/{task_id}. A bare domain gets /api/v1 automatically.'),
+  'prediction-image':t('请求：POST {API 基础地址}/model/generateImage；图片字段为 images 或 image_urls。返回任务 ID 后：GET {API 基础地址}/model/prediction/{task_id}。裸域名会自动补 /api/v1。','Request: POST {API base}/model/generateImage; image field is images or image_urls. Then GET {API base}/model/prediction/{task_id}. A bare domain gets /api/v1 automatically.'),
+  'unified-video':t('请求：POST {API 基础地址}/videos；JSON 用 input_references[] 放提示词和带类型的素材，首尾帧另放 frame_images。然后 GET {API 基础地址}/videos/{task_id}。裸域名会自动补 /v1。','Request: POST {API base}/videos; JSON uses input_references[] for text and typed media, with pinned frames in frame_images. Then GET {API base}/videos/{task_id}. A bare domain gets /v1 automatically.'),
+  'unified-image':t('请求：POST {API 基础地址}/images；JSON 用 input_references[] 放提示词和参考图，响应直接返回图片。裸域名会自动补 /v1。','Request: POST {API base}/images; JSON uses input_references[] for text and reference images, and returns images directly. A bare domain gets /v1 automatically.'),
+  'custom-image':t('按接口文档手动设置图片提交路径和字段映射。','Set the image submit route and field mapping from the API docs.'),
+  custom:t('按接口文档手动设置视频提交、查询路径和字段映射。','Set video submit and poll routes and field mappings from the API docs.'),
+};
 const authOptions=[['bearer','Bearer'],['google','x-goog-api-key']];
 const prefillRows=new WeakSet();
-const mediaProfile=(row,protocol)=>row.capabilities ? {protocol:row.protocol||protocol,capabilities:row.capabilities,defaults:row.defaults||{}} : resolveProfile(row,protocol);
+// Each edit gets a fresh config object. A shared preset or model ID must not
+// share incomplete JSON with another row or with the saved configuration.
+const customProtocolDrafts=new WeakMap();
+const extensionDrafts=new WeakMap();
+const profileExtras=['routeVariant','imageProtocolConfig','videoProtocolConfig','extensions'];
+function mediaProfile(row,protocol){
+  if(!row.capabilities)return resolveProfile(row,protocol);
+  const profile={protocol:row.protocol||protocol,capabilities:row.capabilities,defaults:row.defaults||{}};
+  for(const key of profileExtras)if(row[key]!=null)profile[key]=row[key];
+  return profile;
+}
 function defaultModelName(id) {
   return id.trim().replace(/[-_\s]+/g,'-').replace(/(^|[-/:])([a-z][a-z0-9]*)/gi,(_,sep,word)=>
     sep+(word.toLowerCase()==='gpt'?'GPT':word[0].toUpperCase()+word.slice(1).toLowerCase()));
 }
-function newModel(id,protocol,preset) {
-  return {id,name:defaultModelName(id),...(preset||profileFor(id.trim(),protocol))};
+function newModel(id,protocol,preset,catalogRecord) {
+  const inferred=preset|| (catalogRecord?profileFromCatalog(id.trim(),protocol,catalogRecord):profileFor(id.trim(),protocol));
+  return {id,name:defaultModelName(id),...inferred};
 }
 const pickerVisible=(row,tiers)=>row.showResolution??row.resolutionEnabled??(tiers?.length>1);
 function editMediaModel(row,patch,protocol) {
   const prefill=prefillRows.has(row)&&!Object.keys(patch).some(key=>key!=='id'&&key!=='name');
   const next={...row,...patch};
-  if('id' in patch&&!('name' in patch)&&(row.name==null||row.name===defaultModelName(row.id)))next.name=defaultModelName(next.id);
-  if(prefill){
-    if('id' in patch)Object.assign(next,profileFor(patch.id.trim(),protocol));
-    prefillRows.add(next);
+  const replacement=prefill&&'id' in patch?profileFor(patch.id.trim(),protocol):patch;
+  if(replacement.protocol&&replacement.capabilities){
+    for(const key of profileExtras)if(!(key in replacement))delete next[key];
+    Object.assign(next,replacement);
   }
+  if('id' in patch&&!('name' in patch)&&(row.name==null||row.name===defaultModelName(row.id)))next.name=defaultModelName(next.id);
+  if(prefill)prefillRows.add(next);
   rowKeys.set(next,rowKey(row));
   return next;
 }
 function serializeModel(row){
   if(!row.capabilities)return row;
-  const {protocol,capabilities,defaults}=normalizeProfile(row);
-  return {...row,protocol,capabilities,defaults,showResolution:pickerVisible(row,capabilities.resolutions),
+  const profile=normalizeProfile(row), {capabilities}=profile;
+  return {...row,...profile,showResolution:pickerVisible(row,capabilities.resolutions),
     outputTypes:capabilities.outputTypes,supportsImages:capabilities.maxImages>0,resolutions:capabilities.resolutions,
     ratios:capabilities.ratios??[],resolutionEnabled:Boolean(capabilities.resolutions?.length||capabilities.customSize)};
 }
 function profileError(row){
+  const draft=customProtocolDrafts.get(row.protocol==='custom-image'?row.imageProtocolConfig:row.videoProtocolConfig);
+  if(draft?.error)return profileMessage(draft.error);
+  const extensionError=extensionDrafts.get(row.extensions)?.error;
+  if(extensionError)return extensionError;
   if(!row.capabilities)return '';
   try {normalizeProfile(row);return '';}
   catch(error){return profileMessage(error.message);}
@@ -618,15 +885,99 @@ function profileMessage(message){
     'Default resolution and aspect ratio conflict.':'默认尺寸与宽高比冲突，请检查分辨率。',
     'Invalid media duration or frame range.':'请检查时长、帧数和帧间隔的上下限。',
     'Reference resolutions must be supported video resolutions.':'参考图模式的分辨率必须包含在视频分辨率选项中。',
-    'SVG layering requires image input.':'SVG 分层需要开启图片输入。'
+    'SVG layering requires image input.':'SVG 分层需要开启图片输入。',
+    'Expected up to 24 additional fields.':'最多可以添加 24 个扩展参数。',
+    'Invalid or duplicate additional field.':'请检查扩展参数的名称和类型，名称不能重复或与内置参数冲突。'
   };
   const translated=descriptions[message]||message
+    .replace(/^Invalid description for (.+)\.$/,'请检查 $1 的参数说明，最多 180 个字符。')
+    .replace(/^Conflicting path for (.+)\.$/,'$1 的请求字段路径与其他参数冲突。')
+    .replace(/^Invalid options for (.+)\.$/,'请检查 $1 的选项，最多 64 项，不能重复。')
     .replace(/^Expected distinct (\w+) options\.$/,'请为 $1 设置不重复的选项，最多 128 项。')
     .replace(/^Invalid (\w+) option\.$/,'请检查 $1 的选项格式。')
     .replace(/^Unsupported (\w+) option: (.+)\.$/,'$1 不支持选项 $2。')
     .replace(/^Invalid capability: (\w+)\.$/,'请检查能力设置：$1。')
     .replace(/^Invalid default for (\w+)\.$/,'请为 $1 重新选择有效的默认值。');
   return t(translated,message);
+}
+function customProtocolEditor(row,change){
+  const image=row.protocol==='custom-image',fieldName=image?'imageProtocolConfig':'videoProtocolConfig';
+  const config=row[fieldName]||(image?PROFILES.customImage:PROFILES.custom)[fieldName];
+  const draft=customProtocolDrafts.get(config)??{requestText:JSON.stringify(config.request,null,2),responseText:JSON.stringify(config.response,null,2)};
+  const commit=(next,texts)=>{
+    customProtocolDrafts.set(next,texts);
+    change({[fieldName]:next});
+  };
+  const updateRoute=(key,method,path)=>commit({...config,[key]:{method,path}},draft);
+  const updateJSON=(key,text)=>{
+    const next={...config}, texts={...draft,[key+'Text']:text,error:''};
+    try{
+      for(const name of ['request','response']){
+        const value=JSON.parse(texts[name+'Text']);
+        if(!value||typeof value!=='object'||Array.isArray(value))throw Error(t('映射必须是 JSON 对象。','Mappings must be JSON objects.'));
+        next[name]=value;
+      }
+    }catch(error){texts.error=error.message;}
+    commit(next,texts);
+  };
+  const route=(key,label,method,path)=>h('div',{className:ms('customRoute')},
+    mediaSelect(label+' '+t('方法','method'),method,key==='poll'?[['GET','GET'],['POST','POST']]:[['POST','POST'],['PUT','PUT'],['PATCH','PATCH']],value=>updateRoute(key,value,path)),
+    field(label+' '+t('路径','path'),path,value=>updateRoute(key,method,value),{placeholder:key==='poll'?'/videos/{task_id}':'/videos'}));
+  const help=t('轮询路径须包含 {task_id}。用点号分隔嵌套字段。','Include {task_id} in the poll path. Separate nested fields with dots.');
+  const togglePoll=enabled=>{
+    const next={...config};
+    if(enabled){
+      next.poll={method:'GET',path:'/images/{task_id}'};
+      next.response={id:'task_id',status:'status',successValue:'completed',failedValues:['failed'],pendingValues:['processing'],...config.response};
+    }else{delete next.poll;next.response={url:config.response.url};}
+    commit(next,{...draft,responseText:JSON.stringify(next.response,null,2)});
+  };
+  return h('details',{className:ms('mediaDetails','customProtocol')},h('summary',null,image?t('自定义图片协议','Custom image protocol'):t('自定义视频协议','Custom video protocol'),mediaHelp(help)),
+    h('div',{className:ms('mediaStack','customProtocolBody')},
+      route('submit',t('提交','Submit'),config.submit.method,config.submit.path),
+      image?h(ui.Checkbox,{label:t('轮询任务','Poll for results'),checked:!!config.poll,disabled:!!draft.error,onChange:togglePoll}):
+        h('div',{className:ms('modelReasoningLabel')},h(ui.Checkbox,{label:t('自动选择创作模式','Infer creation mode'),checked:!!config.mode,onChange:mode=>commit({...config,mode},draft)}),
+          mediaHelp(t('根据素材设置 mode。上传本地素材还须在连接的高级设置中允许生成公网链接。','Set mode from the inputs. Local uploads also require permission in the connection’s advanced settings.'))),
+      config.poll&&route('poll',t('轮询','Poll'),config.poll.method,config.poll.path),
+      h('label',{className:ms('modelField')},h('span',{className:ms('modelFieldLabel')},t('请求 JSON 映射','Request JSON mapping')),
+        h('textarea',{className:ms('input','customProtocolJson'),rows:7,spellCheck:false,value:draft.requestText,onChange:e=>updateJSON('request',e.target.value),'aria-label':t('请求 JSON 映射','Request JSON mapping')})),
+      h('label',{className:ms('modelField')},h('span',{className:ms('modelFieldLabel')},t('响应 JSON 映射','Response JSON mapping')),
+        h('textarea',{className:ms('input','customProtocolJson'),rows:8,spellCheck:false,value:draft.responseText,onChange:e=>updateJSON('response',e.target.value),'aria-label':t('响应 JSON 映射','Response JSON mapping')}))));
+}
+function extensionEditor(row,change){
+  const original=row.extensions||[];
+  const draft=extensionDrafts.get(original)||{rows:original.map(({enum:values,...item})=>({...item,enumText:(values||[]).join(', ')}))};
+  const commit=rows=>{
+    const next=rows.map(({name,type,path,description,enumText,default:value,min,max})=>{
+      const item={name,type,path,description};
+      const parse=v=>type==='string'?v:type==='boolean'?v===true||v==='true':Number(v);
+      if(type!=='boolean'&&enumText?.trim())item.enum=enumText.split(/[,，]/).map(v=>v.trim()).filter(Boolean).map(parse);
+      if(value!=null&&value!=='')item.default=parse(value);
+      if(type==='number'||type==='integer'){
+        if(min!=null&&min!=='')item.min=Number(min);
+        if(max!=null&&max!=='')item.max=Number(max);
+      }
+      return item;
+    });
+    const invalid=rows.some(item=>!item.name?.trim()||!item.path?.trim()||!item.description?.trim());
+    const state={rows,error:invalid?t('每个扩展参数都需要名称、路径和说明。','Each extension needs a name, path and description.'):''};
+    extensionDrafts.set(next,state);change({extensions:next});
+  };
+  const patch=(index,key,value)=>commit(draft.rows.map((item,i)=>i!==index?item:{...item,...key==='type'&&{default:'',enumText:'',min:'',max:''},[key]:value}));
+  const explanation=t('按服务商文档填写请求路径。参数说明会随工具提供给模型，切勿填写密钥。','Use the request path from the provider’s documentation. Descriptions are visible to the model; never include credentials.');
+  return h('details',{className:ms('mediaDetails','extensions')},h('summary',null,t('扩展参数','Additional parameters'),mediaHelp(explanation)),
+    h('div',{className:ms('mediaStack','extensionList')},...draft.rows.map((item,index)=>h('div',{key:index,className:ms('extensionRow')},
+      field(t('名称','Name'),item.name,value=>patch(index,'name',value),{placeholder:'camera_motion'}),
+      mediaSelect(t('类型','Type'),item.type||'string',[['string',t('文本','String')],['boolean',t('开关','Boolean')],['integer',t('整数','Integer')],['number',t('数值','Number')]],value=>patch(index,'type',value)),
+      field(t('请求字段路径','Request path'),item.path,value=>patch(index,'path',value),{placeholder:'parameters.camera_motion'}),
+      field(t('工具参数说明','Parameter description'),item.description,value=>patch(index,'description',value)),
+      item.type!=='boolean'&&field(t('选项','Allowed values'),item.enumText??'',value=>patch(index,'enumText',value),{placeholder:t('可选，逗号分隔','Optional, comma separated')}),
+      item.type==='boolean'?mediaSelect(t('默认值','Default'),String(item.default??''),[['',t('服务商默认','Provider default')],['true',t('开','On')],['false',t('关','Off')]],value=>patch(index,'default',value)):
+        field(t('默认值','Default'),String(item.default??''),value=>patch(index,'default',value),{placeholder:t('可选','Optional')}),
+      ['integer','number'].includes(item.type)&&field(t('最小值','Minimum'),item.min??'',value=>patch(index,'min',value)),
+      ['integer','number'].includes(item.type)&&field(t('最大值','Maximum'),item.max??'',value=>patch(index,'max',value)),
+      button(t('移除','Remove'),()=>commit(draft.rows.filter((_,i)=>i!==index)),false,ms('linkButton')))),
+      button(t('添加参数','Add parameter'),()=>commit([...draft.rows,{name:'',type:'string',path:'',description:'',enumText:''}]),false,ms('linkButton'))));
 }
 function mediaSelect(label,value,options,change,props={}) {
   return h('label',{className:ms('modelField'),key:label},h('span',{className:ms('modelFieldLabel')},label),
@@ -635,7 +986,7 @@ function mediaSelect(label,value,options,change,props={}) {
 }
 function presetSources({presets,connections}) {
   const labels={basic:t('通用图片','Basic image'),gpt:'GPT Image · Flare / Sunburst',gemini:'Gemini · Nano Banana 3',grok:'Grok Imagine Image 2.0',quality:'Grok Imagine Image Quality',video:'Grok Imagine Video 1.5'};
-  const entries=Object.entries(PROFILES).map(([id,profile])=>[id,labels[id]||id,profile]);
+  const entries=Object.entries(PROFILES).map(([id,profile])=>[id,labels[id]||protocolOptions.find(([key])=>key===profile.protocol)?.[1]||id,profile]);
   for(const preset of presets)entries.push(['preset:'+preset.name,t('预设 · ','Preset · ')+preset.name,preset]);
   for(const connection of connections){
     for(const model of connection.models){
@@ -725,10 +1076,10 @@ const listDrafts=new WeakMap(), pendingChoice=new WeakMap(), fixedSizeRatio=new 
 function mediaEditor(row,update,position,media){
   const profile=mediaProfile(row,media.protocol);
   const {protocol,capabilities:c,defaults}=profile;
-  const allowed=Object.values(PROFILES).filter(p=>p.protocol===protocol).reduce((out,p)=>({...out,...p.capabilities}),{});
+  const allowed=Object.values(PROFILES).filter(p=>p.protocol===protocol).reduce((out,p)=>({...out,...p.capabilities}),{...c});
   const error=profileError(row);
   const inputImages=Number(c.maxImages)>0;
-  const video=protocol==='grok-video';
+   const video=c.outputTypes.includes('video');
   const gif=c.outputTypes.includes('gif');
   const change=patch=>{
     const next=patch.defaults;
@@ -807,7 +1158,7 @@ function mediaEditor(row,update,position,media){
   function choices(key,label,disabled=false){
     const values=allowed[key];
     if(!values)return;
-    const labels={image:t('图片','Image'),video:t('视频','Video'),gif:'GIF',svg:'SVG',upscale:t('放大','Upscale'),layers:t('图层分解','Layers')};
+    const labels={image:t('图片','Image'),video:t('视频','Video'),gif:'GIF',svg:'SVG',upscale:t('放大','Upscale'),layers:t('图层分解','Layers'),text_to_video:t('文生视频','Text to video'),image_to_video:t('图生视频','Image to video'),first_last_frame:t('首尾帧','First and last frames'),omni:t('多素材参考','Multimodal references')};
     const tips={
       image:t('生成静态图片。','Generate still images.'),video:t('生成视频。','Generate video.'),
       gif:t('生成 GIF 动图。','Generate animated GIFs.'),svg:t('生成可缩放的矢量图。','Generate scalable vector graphics.'),
@@ -820,7 +1171,7 @@ function mediaEditor(row,update,position,media){
       h('div',{className:ms('modelInputChoices')},...values.map(value=>{
         const checked=current.includes(value);
         const onlyOutput=key==='outputTypes'&&checked&&current.length===1;
-        const help=disabled?t('请先开启图片输入。','Enable image input first.'):onlyOutput?t('至少保留一种输出类型。','Keep at least one output type.'):tips[value];
+        const help=disabled?t('请先开启图片输入。','Enable image input first.'):onlyOutput?t('至少保留一种输出类型。','Keep at least one output type.'):tips[value]||value;
         return optionBox(value,labels[value]||optionName(value),help,checked&&!disabled,disabled||onlyOutput,on=>{
           if(onlyOutput&&!on)return;
           const next={[key]:values.filter(v=>v===value?on:current.includes(v))};
@@ -835,10 +1186,11 @@ function mediaEditor(row,update,position,media){
   const description=t('隐藏选择器不改变默认值，模型仍可按需指定分辨率。','Hiding the picker keeps your default. The model can still specify a resolution.');
   const showResolution=pickerVisible(row,c.resolutions);
   const enabled=!!c.resolutions?.length;
-  const setImages=checked=>caps({maxImages:checked?allowed.maxImages:0});
+  const setImages=checked=>caps({maxImages:checked?(allowed.maxImages||1):0});
   return h('section',{className:ms('mediaStack','mediaEditor'),'aria-label':t('模型设置 ','Model settings ')+position},
-    h('div',{className:ms('mediaGrid')},mediaSelect(t('接口协议','Protocol'),protocol,protocolOptions,value=>update(profileFor('',value)))),
-    h('p',{className:ms('modelHint')},t('按服务商的接口选择。切换协议会重置下方的模型能力和默认值。','Match the provider’s API. Switching protocols resets the capabilities and defaults below.')),
+      h('div',{className:ms('mediaPresetRow')},mediaSelect(t('接口协议','Protocol'),protocol,protocolOptions,value=>update(profileFor('',value))),
+        mediaHelp(protocolHelp[protocol]||t('按服务商接口文档选择。切换会重置模型能力和默认值。','Choose the format described by the API docs. Switching resets capabilities and defaults.'))),
+     (protocol==='custom'||protocol==='custom-image')&&customProtocolEditor(row,change),
     h('div',{className:ms('modelTypes')},
       h('fieldset',{'aria-label':t('输入类型','Input types')+' '+position},h('legend',{className:ms('modelFieldLabel')},t('输入类型','Input types')),
         h('div',{className:ms('modelInputChoices')},optionBox('text',t('文本','Text'),t('支持文字提示，始终开启。','Text prompts are always supported.'),true,true),
@@ -867,10 +1219,17 @@ function mediaEditor(row,update,position,media){
       h('div',{className:ms('mediaStack')},
         h('p',{className:ms('modelHint')},t('这里决定助手能用哪些参数。按服务商文档填写原始值，用逗号分隔。留空可清除该组选项。','These settings control which parameters the assistant can use. Enter comma-separated values from the provider’s docs. Clear a list to remove its options.')),
         h('div',{className:ms('mediaGrid')},
+          (protocol==='seedance'||protocol==='minimax')&&mediaSelect(t('接口路径','API route'),profile.routeVariant||'',protocol==='seedance'?
+            [['','/api/v3'],['ark','/v1']]:[['','/v2'],['minimax','/minimax/v2']],routeVariant=>change({routeVariant:routeVariant||undefined})),
           optionList('resolutions',protocol==='openai'?t('分辨率（短边像素或宽x高）','Resolutions (short edge or WxH)'):t('分辨率选项','Resolution options')),
           optionList('referenceResolutions',t('使用参考图时可选的分辨率','Reference resolutions')),
           optionList('ratios',t('宽高比选项','Aspect ratio options')),optionList('quality',t('成图质量选项','Quality options')),
           optionList('complexity',t('思考程度选项','Complexity options')),
+          optionList('fps',t('帧率选项','Frame rate options')),
+          protocol==='mode-video'&&numeric(t('参考素材总数上限（图片、视频和音频）','Max total image, video and audio references'),'maxReferences'),
+          protocol==='mode-video'&&numeric(t('提示词最大字符数','Maximum prompt characters'),'maxPromptLength',1),
+          numeric(t('参考视频上限','Max reference videos'),'maxVideos'),numeric(t('参考音频上限','Max reference audio clips'),'maxReferenceAudio'),
+          numeric(t('分镜上限','Max shots'),'maxShots'),
           numeric(video?t('参考图上限','Max reference images'):t('图片输入上限','Max input images'),'maxImages'),
           allowed.maxCount>1&&numeric(t('图片输出上限','Max image count'),'maxCount',1),
           gif&&numeric(t('GIF 帧数上限','Max GIF frames'),'maxFrames',2),
@@ -878,18 +1237,29 @@ function mediaEditor(row,update,position,media){
           gif&&numeric(t('最长帧间隔（毫秒）','Max frame delay (ms)'),'maxFrameDuration',1),
           numeric(t('最短时长（秒）','Min duration (s)'),'minDuration',1),numeric(t('最长时长（秒）','Max duration (s)'),'maxDuration',1),
           numeric(t('关键帧上限','Max keyframes'),'maxKeyframes'),numeric(t('参考音色上限','Max voices'),'maxVoices')),
-        h('div',{className:ms('modelTypes')},choices('format',t('静态图片格式','Image formats')),choices('background',t('背景模式','Background modes')),choices('task',t('图片处理','Image tasks'),!inputImages)),
+        h('div',{className:ms('modelTypes')},choices('modes',t('创作模式','Creation modes')),choices('format',t('静态图片格式','Image formats')),choices('background',t('背景模式','Background modes')),choices('task',t('图片处理','Image tasks'),!inputImages)),
         h('div',{className:ms('modelInputChoices')},
+          flag('seed',t('随机种子','Seed'),t('允许指定随机种子。','Allow a random seed.')),
+          flag('requireImages',t('参考图必填','Require images'),t('生成时至少需要一张输入图。','Require at least one input image.'),!inputImages),
+          flag('inlineImages',t('内嵌图片','Inline images'),t('在请求中直接发送图片数据，无需公网链接。','Send image data directly in the request without public URLs.'),!inputImages),
+          flag('frameInput',t('单图固定首帧','Single image pins first frame'),inputImages?t('图生视频模式将图片固定为首帧。普通参考图使用混合素材模式。','Use image-to-video for a pinned start and omni for unpinned references.'):t('请先开启图片输入。','Enable image input first.'),!inputImages),
+          flag('negativePrompt',t('反向提示词','Negative prompt'),t('指定画面中应避免的内容。','Describe content to avoid.')),
+          flag('strength',t('修改强度','Edit strength'),t('控制修改原图的程度。','Control how much the source image changes.'),!inputImages),
+          flag('sourceVideo',t('源视频','Source video'),t('允许修改或续写原视频。','Modify or extend a source video.')),
+          protocol!=='mode-video'&&flag('promptRequired',t('必填提示词','Require a prompt'),t('即使输入了素材也需要提示词。','Require a text prompt even when media is supplied.')),
           flag('customSize',t('自定义尺寸','Custom size'),t('允许指定列表外的图片尺寸。','Allow image sizes outside the list.')),
           flag('customRatio',t('自定义比例','Custom ratio'),t('允许指定列表外的宽高比。','Allow aspect ratios outside the list.')),
           flag('mask',t('遮罩','Mask'),t('用遮罩限定修改区域。需要开启图片输入。','Limit edits to a masked area. Requires image input.'),!inputImages),
           flag('markup',t('标注层','Markup'),t('用箭头、圈画或文字说明怎么改图。需要开启图片输入。','Guide edits with arrows, outlines or notes. Requires image input.'),!inputImages),
           flag('compression',t('压缩','Compression'),t('勾选 JPEG 或 WebP 后可调整压缩程度。','Enable JPEG or WebP to adjust compression.'),!c.format?.some(v=>v==='jpeg'||v==='webp')),
-          flag('async',t('异步生成','Async generation'),t('提交后由 Imagen 凭任务 ID 查询结果。','Imagen uses a task ID to retrieve the result later.')),
+          protocol!=='custom-image'&&protocol!=='prediction-image'&&flag('async',t('异步生成','Async generation'),t('提交后由 Imagen 凭任务 ID 查询结果。','Imagen uses a task ID to retrieve the result later.')),
           flag('firstFrame',t('首帧','First frame'),t('用图片指定视频的开头画面。','Pin an image to the start of the video.')),
           flag('lastFrame',t('尾帧','Last frame'),t('用图片指定视频的结尾画面。','Pin an image to the end of the video.')),
+          protocol==='prediction-video'&&flag('requireFirstFrame',t('首帧必填','Require first frame'),t('每次生成都必须提供首帧图片。','Require a starting image for every generation.'),!c.firstFrame),
+          protocol==='prediction-video'&&flag('requireLastFrame',t('尾帧必填','Require last frame'),t('每次生成都必须提供尾帧图片。','Require an ending image for every generation.'),!c.lastFrame),
           flag('audio',t('音轨','Audio generation'),t('允许生成带声音的视频。','Allow videos with sound.')),
-          flag('customVoices',t('自定义音色','Custom voices'),t('使用已授权的音频链接。需要开启音轨并设置参考音色上限。','Use authorized audio URLs. Enable audio and set a positive voice limit first.'),!c.audio||!c.maxVoices)))),
+          flag('customVoices',t('自定义音色','Custom voices'),t('传入已授权的 HTTPS 音频链接；原生协议不会把音色 ID 当作链接。需要开启音轨并设置参考音色上限。','Pass authorized HTTPS audio URLs; native protocols do not treat voice IDs as URLs. Enable audio and set a positive voice limit first.'),!c.audio||!c.maxVoices)))),
+    extendedProtocols.has(protocol)&&extensionEditor(row,change),
     error&&h('p',{className:ms('error'),role:'alert','aria-invalid':true,tabIndex:-1},error));
 }
     const levelsOf = item => item.resolutions ?? [1024];
@@ -1069,7 +1439,7 @@ function mediaEditor(row,update,position,media){
         if(error||c.clearKey||actions.blocked||!target)return;
         work(true);fail('');try{
           const data=await request('models',post({id:c.id,url:c.url,protocol,auth,configRevision:revision,useSavedKey:reuse,...c.apiKey?{apiKey:c.apiKey.trim()}:{}}));
-          const candidates=data.models.map(id=>({id}));
+          const candidates=data.models.map(id=>({id,record:data.catalog?.[id]}));
           if(candidates.length)setCatalog({...makePicker(candidates),url:c.url,protocol,auth,revision});
           else fail(t('提供商没有返回模型。可手动添加。','The provider listed no models. Add them by hand.'));
         }catch(e){fail(e.message);}finally{work(false);}
@@ -1086,7 +1456,9 @@ function mediaEditor(row,update,position,media){
         update({models:c.models.map(model=>model===row?next:model)});
       }
       const media={c,protocol,presets,connections,savePresets,dialog,openDialog,update};
-      const proposed=catalog?pickerState(catalog,c.models,({id})=>newModel(id,protocol,chosenPreset(media,catalog.preset))):null;
+      const proposed=catalog?pickerState(catalog,c.models,({id,record})=>newModel(id,protocol,chosenPreset(media,catalog.preset),record)):null;
+      const uploads=t('允许上传素材并生成公网链接','Allow uploads to public URLs');
+      const uploadHelp=t('仅在接口要求时，把本地素材上传到此服务商。任何拿到链接的人都可能查看素材。更改地址后需重新开启。','Upload local media to this provider only when required. Anyone with the link may view it. Changing the URL resets this permission.');
       const fold=(label,open,change)=>h('button',{type:'button',className:ms('foldToggle'),'aria-expanded':open,onClick:()=>change(!open)},label,h(open?ui.IconChevronDownOutlineRegular:ui.IconChevronRightOutlineRegular,{size:14}));
       function submit(event){
         if(error)return focusInvalid(event,editor);
@@ -1113,12 +1485,13 @@ function mediaEditor(row,update,position,media){
               dialog&&presetDialog(media))),
           h('section',{className:ms('modelCatalog')},h('div',{className:ms('modelListHead')},fold(t('高级设置','Advanced settings'),advanced,setAdvanced)),
             advanced&&h(R.Fragment,null,field(t('提供商显示名称','Provider display name'),c.name,name=>update({name})),
-              field(t('API 基础地址（按服务商要求填写 /v1）','API base URL (include /v1 if required)'),c.url,url=>update({url}),{placeholder:'https://api.example.com/v1','aria-invalid':!!urlError}),
+              field(t('API 基础地址（按服务商要求填写 /v1）','API base URL (include /v1 if required)'),c.url,url=>update({url,...c.allowPublicUploads&&url!==c.url&&{allowPublicUploads:false}}),{placeholder:'https://api.example.com/v1','aria-invalid':!!urlError}),
               urlError&&h('p',{className:ms('error')},urlError),
               h('div',{className:ms('mediaGrid')},
                 mediaSelect(t('默认协议','Default protocol'),protocol,protocolOptions,protocol=>update({protocol})),
                 mediaSelect(t('鉴权方式','Authentication'),auth,authOptions,auth=>update({auth}))),
-              h('p',{className:ms('modelHint')},t('此连接的所有模型共用一种鉴权方式。除非服务商要求使用 x-goog-api-key，否则保留 Bearer。','All models on this connection share one authentication method. Keep Bearer unless your provider requires x-goog-api-key.')))),
+              h('div',{className:ms('modelReasoningHead')},h('span',{className:ms('modelFieldLabel','modelReasoningLabel')},uploads,mediaHelp(uploadHelp)),
+                h(ui.Switch,{label:uploads,checked:!!c.allowPublicUploads,disabled:!target,onChange:allowPublicUploads=>update({allowPublicUploads})})))),
           editorFooter({...actions,submit,hint})));
     }
     function Settings(){

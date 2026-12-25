@@ -30,7 +30,7 @@ export async function readOutputs(response, path, {signal, apiKey, count, maxByt
     signal?.throwIfAborted();
     const plain = !response.ok && response.headers.get('content-type')?.startsWith('text/plain') && !/^\s*[<{\[]/.test(text);
     const reason = error instanceof SyntaxError ? 'Provider returned invalid JSON.' : 'Could not read the provider response within the byte limit.';
-    if (response.ok && protocol === 'grok-image') {
+    if (response.ok && ['grok-image','prediction-image','unified-image','custom-image'].includes(protocol)) {
       const detail = signal?.reason?.name === 'TimeoutError' ? 'Reading the image response timed out.' : reason;
       throw Object.assign(Error(`Image provider returned HTTP ${response.status}. ${detail}`), {unreadableResponse:true});
     }

@@ -30,6 +30,11 @@ async function request(url, init = {}, fallback, readGeneration) {
 }
 function apiRequest(url, path, init, readGeneration, protocol) {
   const base = endpoint(url);
+  if (protocol === 'prediction-image') {
+    const prefix = new URL(base).pathname === '/' ? '/api/v1' : '';
+    return request(base + prefix + path, init, undefined, readGeneration);
+  }
+  if (protocol === 'custom-image') return request(base + path, init, undefined, readGeneration);
   if (protocol && protocol !== 'openai') {
     const prefix = new URL(base).pathname !== '/' ? '' : protocol === 'gemini' ? '/v1beta' : '/v1';
     return request(base + prefix + path, init, undefined, readGeneration);
@@ -37,19 +42,42 @@ function apiRequest(url, path, init, readGeneration, protocol) {
   // Keep explicit prefixes and credential bindings intact. Only bare origins are ambiguous.
   return request(base + path, init, new URL(base).pathname === '/' ? `${base}/v1${path}` : undefined, readGeneration);
 }
-export async function listModels(url, key, protocol, authMode) {
+function modelMetadata(id, row) {
+  const result = {id};
+  const token = value => typeof value === 'string' && /^[\w.:-]{1,64}$/.test(value);
+  for (const name of ['modes','ratios','resolutions']) {
+    const values = row[name];
+    if (!Array.isArray(values) || values.length > 128) continue;
+    const valid = [...new Set(values.filter(token))];
+    if (valid.length) result[name] = valid;
+  }
+  if (token(row.default_resolution)) result.default_resolution = row.default_resolution;
+  for (const name of ['min_duration','max_duration','max_images','max_videos','max_audios']) {
+    const value = row[name];
+    const duration = name.endsWith('_duration');
+    if (Number.isSafeInteger(value) && value >= (duration ? 1 : 0) && value <= (duration ? 1_000_000 : 128)) result[name] = value;
+  }
+  if (Object.keys(result).length > 1) return result;
+}
+
+export async function listModels(url, key, protocol, authMode, withCatalog = false) {
   const gemini = protocol === 'gemini';
   const init = {headers:auth(key, authMode), signal:AbortSignal.timeout(20000)};
-  const ids = new Set(), tokens = new Set();
+  const ids = new Set(), tokens = new Set(), catalog = new Map();
   let page = '';
   do {
     const response = await apiRequest(url, '/models' + page, init, undefined, protocol);
     const body = JSON.parse((await readBoundedBytes(response.body, 8 * 1024 * 1024, init.signal, 'Model list')).toString());
-    const rows = gemini ? body.models ?? body.publisherModels ?? body.data : body.data;
+    const rows = gemini ? body.models ?? body.publisherModels ?? body.data : body.data ?? (withCatalog ? body.models : undefined);
     if (!Array.isArray(rows)) throw Error(`Expected ${gemini ? 'a Gemini' : 'an OpenAI-compatible'} model list.`);
     for (const item of rows) {
       const id = gemini && typeof item?.name === 'string' ? item.name.replace(/^(?:publishers\/google\/)?models\//, '') : item?.id;
-      if (typeof id === 'string' && id) ids.add(id);
+      if (typeof id !== 'string' || !id) continue;
+      ids.add(id);
+      if (withCatalog && id.length <= 512 && catalog.size < 4096 && !/[\x00-\x1f\x7f]/.test(id)) {
+        const meta = modelMetadata(id,item);
+        if (meta) catalog.set(id,meta);
+      }
     }
     const token = gemini && body.nextPageToken;
     if (!token) break;
@@ -57,7 +85,8 @@ export async function listModels(url, key, protocol, authMode) {
     tokens.add(token);
     page = `?pageToken=${encodeURIComponent(token)}`;
   } while (page);
-  return [...ids];
+  const models = [...ids];
+  return withCatalog ? {models,...(catalog.size && {catalog:Object.fromEntries(catalog)})} : models;
 }
 export function pixels(edge, ratio = '1:1') {
   if (!Number.isSafeInteger(edge) || edge <= 0) throw Error('Resolution must be a positive safe integer.');
@@ -282,6 +311,6 @@ async function comfyGenerate(s,a,{signal,onProgress},attachments) {
 export function generate(selection,args,options,attachments) {
   if (selection.kind === 'comfy' && args.type === 'gif') return Promise.reject(Error('GIF output is only supported by OpenAI-compatible models.'));
   if (selection.kind === 'comfy') return comfyGenerate(selection,args,options,attachments);
-  if (selection.protocol === 'grok-video') return import('./video.mjs').then(m => m.generateVideo(selection,args,options,attachments));
+  if (selection.capabilities?.outputTypes?.includes('video')) return import('./video.mjs').then(m => m.generateVideo(selection,args,options,attachments));
   return generateImages(selection,args,options,attachments,{apiRequest,pixels});
 }

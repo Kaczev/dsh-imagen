@@ -5,7 +5,7 @@
 - [Host entry](index.js) registers the skills, providers and HTTP routes.
 - [Configuration](host/config.mjs) reconciles profile reloads, settings revisions, credentials and session selections. [Tests](host/config.test.mjs) cover reloads and stale writes.
 - [Host API](host/api.mjs) serves the picker catalog and streams configuration and selection changes to open views.
-- [Tools](host/tools.mjs) control skill-based access, task ownership and delivery. [Parameters](host/parameters.mjs) derive fields, resolve defaults and bind image inputs.
+- [Tools](host/tools.mjs) control skill-based access, task ownership and delivery. [Parameters](host/parameters.mjs) derive typed fields and defaults. [Media inputs](host/inputs.mjs) resolve conversation, local and HTTPS audio and video references.
 - [Profiles](providers/capabilities.mjs) share protocol capabilities, validation and initial presets with the [settings editor](client/media-settings.js), which prefills editable display names.
 - [Image references](host/references.mjs) resolves attachment IDs, SHA-256 prefixes and previously issued Focus labels from the conversation history. [Tests](host/references.test.mjs) cover collisions and folded images.
 - [Task recovery](host/tasks.mjs) validates media in completed tool results and background notices. [Tool tests](host/tools.test.mjs) cover delivery and reuse.
@@ -18,8 +18,8 @@
 - [LoRA trigger detection](providers/lora.mjs) locates the active public trigger widget in saved ComfyUI canvases.
 - [Canvas compiler](providers/canvas.mjs) resolves subgraphs, positive prompts and resolution controls from installed node definitions.
 - [Provider dispatch](providers/generate.mjs) lists models, routes media requests and runs ComfyUI jobs.
-- [Image requests](providers/images.mjs) handle OpenAI and Grok images and delegate native [Gemini](providers/gemini.mjs) operations. [Tests](providers/images.test.mjs) check wire formats and outputs.
-- [Video requests](providers/video.mjs) validate frame roles and voices, submit and poll. [Tests](providers/video.test.mjs) check retries and failures.
+- [Image requests](providers/images.mjs) handle OpenAI, Grok, [Gemini](providers/gemini.mjs) and [prediction, unified or custom mappings](providers/image-protocols.mjs). [Tests](providers/images.test.mjs) check wire formats and outputs.
+- [Video requests](providers/video.mjs) validate frame roles, submit and poll. [Protocol mappings](providers/video-protocols.mjs) define routes, serialize media roles and read nested results. [Tests](providers/video.test.mjs) check retries and failures.
 - [Output collection](providers/outputs.mjs) keeps usable attachments and reports sanitized provider errors, count and size differences.
 - [ComfyUI node lookup](providers/comfy-nodes.mjs) searches and summarizes installed node definitions.
 - [Client bundle](client/index.js) is the generated browser entry; edit [its plugin source](client/plugin.js).

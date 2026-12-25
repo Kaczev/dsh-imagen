@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import Schema from '@deepseek-ai/schemastery';
 import { credentialKey } from '@deepseek-ai/dsh-credentials';
 import { endpoint, listModels } from '../providers/generate.mjs';
-import { normalizeProfile, resolveProfile } from '../providers/capabilities.mjs';
+import { mediaProtocolNames as protocols, normalizeProfile, resolveProfile } from '../providers/capabilities.mjs';
 
 import { workflowId, validPath } from './workflows.mjs';
 export const CUSTOM_WORKFLOW = 'comfy:@custom';
@@ -58,15 +58,19 @@ function presets({resolutions = [1024]}) {
   return [...resolutions];
 }
 
-const protocols = ['openai','gemini','grok-image','grok-video'];
 const authModes = ['bearer','google'];
-const profileSchema = {protocol:Schema.union(protocols),capabilities:Schema.object({}).loose(),defaults:Schema.object({}).loose()};
+const profileSchema = {
+  protocol:Schema.union(protocols),capabilities:Schema.object({}).loose(),defaults:Schema.object({}).loose(),
+  videoProtocolConfig:Schema.object({}).loose(),imageProtocolConfig:Schema.object({}).loose(),
+  routeVariant:Schema.string(),extensions:Schema.array(Schema.object({}).loose()),
+};
 const pixelOrTier = Schema.union([Schema.number(), Schema.string()]);
 export const Config = Schema.object({
   mediaPresets: Schema.array(Schema.object({name:Schema.string(), ...profileSchema})),
   connections: Schema.array(Schema.object({
     id: Schema.string().pattern(/^[a-z0-9][a-z0-9-]{0,63}$/),
     name: Schema.string(), url: Schema.string(), protocol:Schema.union(protocols), auth:Schema.union(authModes),
+    allowPublicUploads:Schema.boolean(),
     models: Schema.array(Schema.object({
       id: Schema.string(), name: Schema.string(), ...profileSchema, showResolution:Schema.boolean(),
       resolutions: Schema.array(pixelOrTier).default([1024]), ratios: Schema.array(Schema.string()),
@@ -82,7 +86,7 @@ export const Config = Schema.object({
     path: Schema.string(), resolutions: presetSchema.default([1024]),
     graph: Schema.object({}).loose(), bindings: Schema.object({}).loose(),
   })).default([]),
-  lastSelection: Schema.object({ id: Schema.string(), resolution: pixelOrTier }),
+  lastSelection: Schema.object({id:Schema.string(),resolution:pixelOrTier,videoId:Schema.string(),videoResolution:pixelOrTier}),
   kreaEnabled: Schema.boolean().default(false),
   background: Schema.boolean().default(false),
 }).volatile();
@@ -123,7 +127,8 @@ export function validateConfig(input) {
       // Older Imagen versions materialized the ID as the default display name.
       return { id, ...(name && name !== id && {name}), resolutions, ratios, outputTypes: outputTypes.filter(type => outputs.includes(type)), resolutionEnabled: model.resolutionEnabled !== false, supportsImages: model.supportsImages === true };
     });
-    return { id: item.id, name: item.name, url, ...(item.protocol && {protocol:item.protocol}),...(item.auth && {auth:item.auth}),models };
+    return { id: item.id, name: item.name, url, ...(item.protocol && {protocol:item.protocol}),...(item.auth && {auth:item.auth}),
+      ...(item.allowPublicUploads===true && {allowPublicUploads:true}),models };
   });
   const workflows = (input.workflows || []).map(item => {
     if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(item.id || '') || typeof item.name !== 'string') throw Error('Each workflow needs a valid id and name.');
@@ -140,7 +145,11 @@ export function validateConfig(input) {
   if (new Set(connections.map(row => row.id)).size !== connections.length || new Set(workflows.map(row => row.id)).size !== workflows.length) throw Error('Duplicate Imagen configuration id.');
   const choice = input.lastSelection;
   const lastSelection = typeof choice?.id === 'string' && choice.id
-    ? { id: choice.id, ...(Number.isSafeInteger(choice.resolution) || typeof choice.resolution==='string' ? { resolution: choice.resolution } : {}) } : undefined;
+    ? { id: choice.id,
+      ...(Number.isSafeInteger(choice.resolution) || typeof choice.resolution==='string' ? { resolution: choice.resolution } : {}),
+      ...(choice.videoId && typeof choice.videoId==='string' && {videoId:choice.videoId}),
+      ...(Number.isSafeInteger(choice.videoResolution)||typeof choice.videoResolution==='string'?{videoResolution:choice.videoResolution}:{})
+    } : undefined;
   return { ...(lastSelection && { lastSelection }), ...(mediaPresets.length && {mediaPresets}), connections, workflows, workflowFolder:String(input.workflowFolder || '').trim(), kreaEnabled: input.kreaEnabled === true, background: input.background === true };
 }
 
@@ -184,6 +193,12 @@ export function createConfiguration(ctx, initial, onChange = () => {}, onWorkflo
     };
   }
   const selections = new Map();
+  const isVideo=option=>option?.outputTypes?.includes('video');
+  function tier(active,value) {
+    const explicit=active?.resolutionEnabled && active.showResolution!==false && active.resolutions.includes(value);
+    const resolution=!active || active.custom ? '' : explicit ? value : active.protocol ? active.defaults.resolution??'' : active.resolutions[0];
+    return {resolution,explicit};
+  }
   function selection(sessionId) {
     const key = String(sessionId);
     const current = selections.get(key) ?? (lastSelection?.id === CUSTOM_WORKFLOW ? {} : lastSelection) ?? {};
@@ -194,16 +209,20 @@ export function createConfiguration(ctx, initial, onChange = () => {}, onWorkflo
     const custom = config.workflowFolder || config.workflows.length || current.id === CUSTOM_WORKFLOW
       ? {id:CUSTOM_WORKFLOW, name:'Custom workflow', providerName:'ComfyUI', kind:'comfy', custom:true, resolutionEnabled:false, resolutions:[]}
       : undefined;
-    const active = current.id === CUSTOM_WORKFLOW ? custom : current.id ? options.find(option => option.id === current.id) : options[0];
+    const previous=options.find(o=>o.id===current.id);
+    const legacyVideo=isVideo(previous)&&!current.videoId;
+    const active = current.id === CUSTOM_WORKFLOW ? custom : current.id ? (!isVideo(previous)?previous:undefined) : options.find(o=>!isVideo(o));
+    const video = legacyVideo ? previous : current.videoId ? options.find(o=>o.id===current.videoId&&isVideo(o)) : !current.id ? options.find(isVideo) : undefined;
     if (custom) options.push(custom);
-    const id = active?.id ?? (current.id ? 'off' : '');
-    const explicit = active?.resolutionEnabled && active.showResolution!==false && active.resolutions.includes(current.resolution);
-    const resolution = !active || active.custom ? '' : explicit ? current.resolution : active.protocol ? active.defaults.resolution??'' : active.resolutions[0];
-    if (!selections.has(key) && id) selections.set(key, {id,...(explicit && {resolution})});
-    return { id, resolution, options };
+    const imageTier=tier(active,current.resolution),videoTier=tier(video,legacyVideo?current.resolution:current.videoResolution);
+    const imageChoice={id:active?.id??(current.id||video?'off':''),resolution:imageTier.resolution};
+    const videoChoice={id:video?.id??'off',resolution:videoTier.resolution};
+    if (!selections.has(key)&&(imageChoice.id||video)) selections.set(key,{id:imageChoice.id||'off',...(imageTier.explicit&&{resolution:imageChoice.resolution}),videoId:videoChoice.id,...(videoTier.explicit&&{videoResolution:videoChoice.resolution})});
+    return {...(active||!video?imageChoice:videoChoice),image:imageChoice,video:videoChoice,options};
   }
   function commitSelection(sessionId, choice) {
-    selections.set(String(sessionId), {...choice, selectionRevision:++nextSelectionRevision});
+    const {videoId,videoResolution}=selections.get(String(sessionId))??{};
+    selections.set(String(sessionId), {videoId,videoResolution,...choice, selectionRevision:++nextSelectionRevision});
   }
   function commitWorkflowSelection(sessionId, id, updateDraft) {
     const current = selection(sessionId);
@@ -227,10 +246,13 @@ export function createConfiguration(ctx, initial, onChange = () => {}, onWorkflo
       return commitWorkflowSelection(sessionId, id, installDraft);
     });
   }
-  function setSelection(sessionId, id, resolution) {
-    return serialize(() => persistSelection(sessionId, id, resolution));
+  function setSelection(sessionId, id, resolution,slot) {
+    return serialize(() => persistSelection(sessionId, id, resolution,slot));
   }
-  async function persistSelection(sessionId, id, resolution) {
+  async function persistSelection(sessionId, id, resolution,slot) {
+    const catalog=selection(sessionId), target=catalog.options.find(o=>o.id===id);
+    const video=slot==='video'||slot===undefined&&isVideo(target);
+    if (slot!==undefined&&!['image','video'].includes(slot)||target&&!!isVideo(target)!==!!video) throw Error('Invalid Imagen model slot.');
     const choice = { id };
     if (id === CUSTOM_WORKFLOW) {
       const current = selection(sessionId);
@@ -251,16 +273,26 @@ export function createConfiguration(ctx, initial, onChange = () => {}, onWorkflo
     const editor = ctx.get('configEditor');
     const entry = ctx.fiber.entry;
     if (!editor || entry === undefined) throw Error('Configuration cannot be saved in this profile.');
-    await editor.edit(entry, current => ({ ...current, lastSelection: choice }));
-    lastSelection = choice;
-    commitSelection(sessionId, choice);
+    const previous=selections.get(String(sessionId))??{id:'off'};
+    const next=video ? {...previous,videoId:id,videoResolution:choice.resolution} : {...choice,videoId:previous.videoId,videoResolution:previous.videoResolution};
+    const saved=next.id===CUSTOM_WORKFLOW ? {id:'off'} : {id:next.id,...(next.resolution!=null&&{resolution:next.resolution})};
+    if (next.videoId && (video||next.videoId!=='off'||catalog.options.some(isVideo))) Object.assign(saved,{videoId:next.videoId,...(next.videoResolution!=null&&{videoResolution:next.videoResolution})});
+    await editor.edit(entry, current => ({ ...current, lastSelection: saved }));
+    lastSelection = saved;
+    if (video) selections.set(String(sessionId),next);
+    else commitSelection(sessionId,next);
     return selection(sessionId);
   }
-  function getSelection(sessionId) {
+  function getSelection(sessionId,slot) {
     const state = selection(sessionId);
+    if (!slot) {
+      const image=getSelection(sessionId,'image'),video=getSelection(sessionId,'video');
+      return image&&video?{...image,videoSelection:video}:image??video;
+    }
+    Object.assign(state,state[slot]);
     const choice = state.options.find(option => option.id === state.id);
     if (!choice) return undefined;
-    const {customEpoch, selectionRevision} = selections.get(String(sessionId));
+    const {customEpoch, selectionRevision} = selections.get(String(sessionId))??{};
     if (choice.custom) return {...choice, customEpoch, selectionRevision, workflowFolder:config.workflowFolder, url:COMFY_URL, background:config.background};
     if (choice.kind === 'api') {
       const [, connectionId, ...modelParts] = choice.id.split(':');
@@ -268,6 +300,7 @@ export function createConfiguration(ctx, initial, onChange = () => {}, onWorkflo
       const modelId = modelParts.join(':');
       const model = connection.models.find(row => row.id === modelId);
       return { ...choice,...resolveProfile(model,connection.protocol), legacy:!model.protocol,auth:connection.auth||'bearer',
+        ...(connection.allowPublicUploads===true && {allowPublicUploads:true}),
         url: connection.url, connectionId, background: config.background, modelId, resolution: state.resolution||undefined };
     }
     const workflow = config.workflows.find(row => `comfy:${row.id}` === choice.id);
@@ -281,10 +314,13 @@ export function createConfiguration(ctx, initial, onChange = () => {}, onWorkflo
     const id = choice.id.slice('comfy:'.length);
     return !next.some(row => row.id === id) || (folderChanged && config.workflows.some(row => row.id === id && row.path));
   }
+  function withoutWorkflow({videoId,videoResolution}) {
+    return {id:'off',...(videoId&&{videoId}),...(videoResolution!=null&&{videoResolution})};
+  }
   function reconcileSelections(next, folderChanged = false) {
-    if (removedSelection(lastSelection, next, folderChanged)) lastSelection = {id:'off'};
+    if (removedSelection(lastSelection, next, folderChanged)) lastSelection = withoutWorkflow(lastSelection);
     for (const [sid, choice] of selections) {
-      if (removedSelection(choice, next, folderChanged)) selections.set(sid, {id:'off'});
+      if (removedSelection(choice, next, folderChanged)) selections.set(sid, withoutWorkflow(choice));
       else if (folderChanged && choice.id === CUSTOM_WORKFLOW) selections.set(sid, {...choice, customEpoch:++nextCustomEpoch});
     }
   }
@@ -325,7 +361,7 @@ export function createConfiguration(ctx, initial, onChange = () => {}, onWorkflo
       if (previous.workflowFolder !== folder) throw Error('The ComfyUI workflow folder changed. Try again.');
       workflows = validateConfig({...previous, workflows:change(previous.workflows)}).workflows;
       if (new Set(workflows.map(row => row.id)).size !== workflows.length) throw Error('Duplicate Imagen workflow id.');
-      const last = removedSelection(previous.lastSelection, workflows) ? {id:'off'} : previous.lastSelection;
+      const last = removedSelection(previous.lastSelection, workflows) ? withoutWorkflow(previous.lastSelection) : previous.lastSelection;
       return {...previous, workflows, ...(last && {lastSelection:last})};
     });
     reconcileSelections(workflows);
@@ -345,7 +381,7 @@ export function createConfiguration(ctx, initial, onChange = () => {}, onWorkflo
       }
     });
   }
-  async function discover(url, apiKeyValue, id, useSavedKey, revision, protocol, auth) {
+  async function discover(url, apiKeyValue, id, useSavedKey, revision, protocol, auth, withCatalog=false) {
     const row = config.connections.find(item => item.id === id);
     const target = endpoint(url || row?.url);
     let key = typedKey(apiKeyValue);
@@ -356,7 +392,7 @@ export function createConfiguration(ctx, initial, onChange = () => {}, onWorkflo
       }
       key = saved?.key;
     }
-    return listModels(target, key, protocol||row?.protocol, auth||row?.auth);
+    return listModels(target, key, protocol||row?.protocol, auth||row?.auth, withCatalog);
   }
   function save(next) {
     return serialize(() => persistSettings(next));
@@ -398,7 +434,7 @@ export function createConfiguration(ctx, initial, onChange = () => {}, onWorkflo
         if (saved) await write(saved.legacy ? legacyKey(old.id,old.url) : providerKey(old.id),undefined);
       }
       await editor.edit(entry, current => {
-        const last = removedSelection(current?.lastSelection, clean.workflows, folderChanged) ? {id:'off'} : current?.lastSelection;
+        const last = removedSelection(current?.lastSelection, clean.workflows, folderChanged) ? withoutWorkflow(current.lastSelection) : current?.lastSelection;
         return {...clean, ...(last && {lastSelection:last})};
       });
     } catch (error) {

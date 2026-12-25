@@ -706,6 +706,15 @@ select.imn-ms-input {
 .imn-ms-mediaStack .imn-ms-error { overflow-wrap: anywhere; }
 .imn-ms-mediaEditor .imn-ms-helpButton { flex: none; }
 .imn-ms-mediaEditor .imn-ms-modelReasoningHead > :last-child { flex: none; }
+.imn-ms-customProtocol { margin-top: 2px; }
+.imn-ms-customProtocolBody { padding: 4px 0 8px; }
+.imn-ms-mediaDetails summary .imn-ms-helpButton { margin-left: 6px; }
+.imn-ms-extensionRow { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; gap: 8px 12px; }
+.imn-ms-extensionRow + .imn-ms-extensionRow { border-top: 0.5px solid var(--dsw-alias-border-l2); padding-top: 12px; }
+.imn-ms-extensionRow .imn-ms-linkButton { justify-self: end; grid-column: -2 / -1; }
+.imn-ms-extensionList > .imn-ms-linkButton { align-self: start; }
+.imn-ms-customRoute { display: grid; grid-template-columns: minmax(112px, .35fr) minmax(0, 1fr); gap: 8px 12px; }
+.imn-ms-customProtocolJson { min-height: 112px; height: auto; padding: 6px 10px; font-family: var(--ds-font-family-code); font-size: 13px; line-height: 18px; resize: vertical; }
 .imn-ms-mediaGrid select.imn-ms-input,
 .imn-ms-mediaPresetRow select.imn-ms-input,
 .imn-ms-fetchDialog select.imn-ms-input { max-width: 100%; }
@@ -727,7 +736,7 @@ select.imn-ms-input {
 }
 .imn-editor summary { scroll-margin-block-end: 84px; }
 @container imn-model-row (max-width: 320px) {
-  .imn-ms-mediaGrid { grid-template-columns: minmax(0, 1fr); }
+  .imn-ms-mediaGrid, .imn-ms-customRoute, .imn-ms-extensionRow { grid-template-columns: minmax(0, 1fr); }
   .imn-ms-mediaStack .imn-ms-modelTypes { gap: 8px 12px; }
 }
 @media (pointer: coarse) {

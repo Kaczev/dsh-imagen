@@ -4,7 +4,7 @@ import sharp from 'sharp';
 import { generate, listModels } from './generate.mjs';
 import { profileFor } from './capabilities.mjs';
 
-const url = 'https://gateway.example/v1', apiKey = 'test-private-key';
+const url = 'https://gateway.invalid/v1', apiKey = 'test-private-key';
 const flare = 'gpt-image-2.6-flare', sunburst = 'gpt-image-2.6-sunburst';
 const gemini = 'gemini-nano-banana-3', grok = 'grok-imagine-image-2.0';
 const select = (modelId, overrides = {}) => ({kind:'api', url, apiKey, modelId, ...profileFor(modelId), ...overrides});
@@ -32,14 +32,33 @@ test('model discovery uses Bearer by default and respects connection auth, pagin
   });
   assert.deepEqual(await listModels(url,apiKey,'gemini'), ['a','b']);
   assert.deepEqual(await listModels(url,apiKey,'gemini','google'), ['a','b']);
-  assert.deepEqual(await listModels('https://grok.example',apiKey,'grok-image','bearer'), [grok]);
+  assert.deepEqual(await listModels('https://grok.invalid',apiKey,'grok-image','bearer'), [grok]);
   assert.deepEqual(calls, [
     [`${url}/models`, {Authorization:`Bearer ${apiKey}`}],
     [`${url}/models?pageToken=x%2Fy%2B`, {Authorization:`Bearer ${apiKey}`}],
     [`${url}/models`, {'x-goog-api-key':apiKey}],
     [`${url}/models?pageToken=x%2Fy%2B`, {'x-goog-api-key':apiKey}],
-    ['https://grok.example/v1/models', {Authorization:`Bearer ${apiKey}`}],
+    ['https://grok.invalid/v1/models', {Authorization:`Bearer ${apiKey}`}],
   ]);
+});
+
+test('model discovery optionally returns bounded metadata from either envelope without extra requests', async t => {
+  const row = {id:'v',modes:['image_to_video','text_to_video'],ratios:['16:9'],resolutions:['720p','1080p'],
+    default_resolution:'720p',min_duration:2,max_duration:12,max_images:3,max_videos:1,max_audios:0};
+  const replies = [{models:[{...row,token:apiKey,price:5}, {id:'no-meta'}]},
+    {data:[{id:'v',modes:['omni',false,'omni','a'.repeat(65)],max_duration:'5',min_duration:0,max_videos:-1,
+      max_images:129,max_audios:1.5,ratios:Array(129).fill('1:1'),resolutions:['1k',null],default_resolution:{},secret:apiKey}]},
+    {data:[{id:'plain',label:'no capabilities'}]}, {data:[row]}];
+  const fetch = t.mock.method(globalThis,'fetch',async uri => {
+    assert.equal(uri,`${url}/models`);
+    return Response.json(replies.shift());
+  });
+  const discover = () => listModels(url,apiKey,'openai','bearer',true);
+  assert.deepEqual(await discover(),{models:['v','no-meta'],catalog:{v:row}});
+  assert.deepEqual(await discover(),{models:['v'],catalog:{v:{id:'v',modes:['omni'],resolutions:['1k']}}});
+  assert.deepEqual(await discover(),{models:['plain']});
+  assert.deepEqual(await listModels(url,apiKey,'openai','bearer'),['v']);
+  assert.equal(fetch.mock.callCount(),4);
 });
 
 test('OpenAI profile keeps the exact ID and serializes only relevant images fields, including zero', async t => {
@@ -302,4 +321,103 @@ test('failed, moderated, cancelled and uncertain image jobs never resubmit or ex
   await assert.rejects(run({}), /status unknown/);
   await assert.rejects(run({resume:'..'}), /Invalid Grok/);
   assert.equal(fetch.mock.callCount(),4);
+});
+
+const mappedSelection = (protocol,overrides = {}) => ({kind:'api',url,apiKey,modelId:'example',protocol,
+  capabilities:{outputTypes:['image'],maxImages:2,maxCount:4,resolutions:['1k','1536x1024'],ratios:['16:9'],
+    seed:true,negativePrompt:true,strength:true,quality:['high'],format:['png']},...overrides});
+
+test('prediction edits require opt-in for temporary media URLs, checkpoint before polling and resume without uploading', async t => {
+  const modelId = 'google/nano-banana-2/edit', base = 'https://prediction.invalid/api/v1';
+  const s = mappedSelection('prediction-image',{url:'https://prediction.invalid/',modelId,
+    capabilities:{...profileFor(modelId).capabilities,maxImages:14,requireImages:true,inlineImages:false},
+    extensions:[{name:'enable_web_search',type:'boolean',description:'Search',default:true}]});
+  const a = {images:[ref()],prompt:'edit',resolution:'1k',seed:0,enable_web_search:false};
+  const events = [], asset = 'https://cdn.invalid/result', temp = 'https://upload.invalid/tmp';
+  const replies = [Response.json({url:temp}),Response.json({data:{id:'job',status:'processing'}}),
+    Response.json({data:{status:'queued'}}), Response.json({data:{status:'completed',outputs:[asset]}}), new Response(source),
+    Response.json({status:'completed',outputs:[encoded().b64_json]})];
+  const fetch = t.mock.method(globalThis,'fetch',async (uri,init) => {
+    events.push(uri);
+    if (uri === asset) assert.equal(init.headers,undefined);
+    else assert.equal(init.headers.Authorization,`Bearer ${apiKey}`);
+    if (uri.endsWith('/uploadMedia')) {
+      assert.equal(init.redirect,'error');
+      assert.deepEqual(Buffer.from(await init.body.get('file').arrayBuffer()),source);
+    }
+    if (uri.endsWith('/generateImage')) assert.deepEqual(JSON.parse(init.body),{model:modelId,prompt:'edit',images:[temp],resolution:'1k',seed:0,enable_web_search:false});
+    return replies.shift();
+  });
+  await assert.rejects(generate(s,a,{},mockAttachments()),/permission/);
+  s.allowPublicUploads = true;
+  await assert.rejects(generate({...s,url:'http://local.invalid'},a,{},mockAttachments()),/HTTPS/);
+  await assert.rejects(generate(s,{prompt:'no input'},{},mockAttachments()),/reference image/);
+  assert.equal(fetch.mock.callCount(),0);
+  const saved = await generate(s,a,{pollMs:0,onSubmitted:id => events.push(id)},mockAttachments());
+  assert.deepEqual(saved.media[0].file.data,source);
+  await generate({...s,allowPublicUploads:false},{},{resume:'job'},mockAttachments());
+  const poll = `${base}/model/prediction/job`;
+  assert.deepEqual(events,[`${base}/model/uploadMedia`,`${base}/model/generateImage`,'job',poll,poll,asset,poll]);
+});
+
+test('prediction generation accepts bare immediate results, preserves gateway prefixes and never retries ambiguous submissions', async t => {
+  const s = mappedSelection('prediction-image');
+  const replies = [Response.json({status:'completed',outputs:[`data:image/png;base64,${encoded().b64_json}`]}),
+    Response.json({data:{status:'failed',error:'rejected'}}),new Response(null,{status:503})];
+  const fetch = t.mock.method(globalThis,'fetch',async (uri,init) => {
+    assert.equal(uri,`${url}/model/generateImage`);
+    assert.deepEqual(JSON.parse(init.body),{model:'example',prompt:'draw',negative_prompt:'rain',strength:0});
+    return replies.shift();
+  });
+  const run = () => generate(s,{prompt:'draw',negative_prompt:'rain',strength:0},{},mockAttachments());
+  assert.deepEqual((await run()).media[0].file.data,source);
+  await assert.rejects(run(),/rejected/);
+  await assert.rejects(run(),/status unknown/);
+  assert.equal(fetch.mock.callCount(),3);
+});
+
+test('unified images map pixel sizes and inline references, enforce 10 MiB including JSON and return all images', async t => {
+  const s = mappedSelection('unified-image',{url:'https://gateway.invalid/v1/bridge'});
+  const fetch = t.mock.method(globalThis,'fetch',async (uri,init) => {
+    assert.equal(uri,`${url}/bridge/images`);
+    assert.deepEqual(JSON.parse(init.body),{model:'example',prompt:'draw',n:2,size:'1536x1024',quality:'high',output_format:'png',
+      input_references:[{type:'image_url',image_url:{url:`data:image/png;base64,${encoded().b64_json}`}}]});
+    return Response.json({data:[encoded(),encoded(overlay)]});
+  });
+  const result = await generate(s,{prompt:'draw',count:2,resolution:'1536x1024',quality:'high',format:'png',images:[ref()]},{},mockAttachments());
+  assert.deepEqual(result.media.map(m=>m.file.data),[source,overlay]);
+  await assert.rejects(generate(s,{prompt:'big',images:[ref(Buffer.concat([source,Buffer.alloc(8*1024*1024)]))]},{},mockAttachments()),/10 MiB/);
+  await assert.rejects(generate(s,{},{resume:'x'},mockAttachments()),/resuming/);
+  assert.equal(fetch.mock.callCount(),1);
+});
+
+test('custom sync images map nested fields, validate typed extensions and preserve zero values', async t => {
+  const s = mappedSelection('custom-image',{url:'https://gateway.invalid',imageProtocolConfig:{submit:{method:'PATCH',path:'/paint'},
+    request:{model:'model',prompt:'inputs.text',images:'inputs.refs',seed:'params.seed',strength:'params.strength'},response:{url:'results'}},
+    extensions:[{name:'guidance',path:'params.cfg',type:'number',min:0,max:10,description:'Guidance'}]});
+  const fetch = t.mock.method(globalThis,'fetch',async (uri,init) => {
+    assert.equal(uri,'https://gateway.invalid/paint');
+    assert.equal(init.method,'PATCH');
+    assert.deepEqual(JSON.parse(init.body),{model:'example',inputs:{text:'draw',refs:[`data:image/png;base64,${encoded().b64_json}`]},params:{seed:0,strength:0,cfg:0}});
+    return Response.json({results:[encoded()]});
+  });
+  const a = {prompt:'draw',images:[ref()],seed:0,strength:0,guidance:0};
+  assert.deepEqual((await generate(s,a,{},mockAttachments())).media[0].file.data,source);
+  await assert.rejects(generate(s,{...a,guidance:11},{},mockAttachments()),/guidance/);
+  await assert.rejects(generate(s,{...a,count:2},{},mockAttachments()),/mapping for count/);
+  assert.equal(fetch.mock.callCount(),1);
+});
+
+test('custom async images support POST polling, retry status only and reject blocked outputs', async t => {
+  const s = mappedSelection('custom-image',{imageProtocolConfig:{submit:{method:'PUT',path:'/jobs'},poll:{method:'POST',path:'/status/{task_id}'},
+    request:{model:'model',prompt:'text'},response:{id:'job.id',status:'job.state',url:'items.0.b64_json',moderated:'approved',
+      pendingValues:['working'],failedValues:['error'],successValue:'ready'}}});
+  const events = [], replies = [Response.json({job:{id:'t-1'}}),new Response(null,{status:429}),Response.json({job:{state:'working'}}),
+    Response.json({job:{state:'ready'},items:[encoded()]}),Response.json({job:{state:'ready'},approved:false,items:[encoded()]})];
+  t.mock.method(globalThis,'fetch',async (uri,init) => {events.push(`${init.method} ${uri}`); return replies.shift();});
+  const result = await generate(s,{prompt:'p'},{pollMs:0,onSubmitted:id=>events.push(id)},mockAttachments());
+  assert.deepEqual(result.media[0].file.data,source);
+  await assert.rejects(generate(s,{},{resume:'t-1'},mockAttachments()),/blocked/);
+  const poll = `POST ${url}/status/t-1`;
+  assert.deepEqual(events,[`PUT ${url}/jobs`,'t-1',poll,poll,poll,poll]);
 });

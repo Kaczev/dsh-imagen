@@ -1,4 +1,5 @@
 import {validateVideo} from '../providers/video.mjs';
+import {extensionValues} from '../providers/capabilities.mjs';
 
 const descriptions = {
   quality:'Rendering quality.',complexity:'Planning effort before rendering.',background:'Background mode.',
@@ -13,12 +14,17 @@ function mediaDefaults(s) {
   if (s.resolution!==undefined) values.resolution=s.resolution;
   if (s.outputTypes.length>1) values.type=s.outputTypes[0];
   if (s.capabilities.maxCount>1 && !s.legacy) values.count??=1;
+  if (values.fps!==undefined) values.fps=Number(values.fps);
   return values;
 }
 export function mediaParameters(s) {
-  const c=s.capabilities, video=s.protocol==='grok-video', gpt=s.protocol==='openai';
-  const p={prompt:{type:'string',...(!video && s.protocol!=='gemini' && {required:true}),description:'Desired content or changes.'}};
-  if (c.maxImages) p.images={type:'array',items:{type:'string'},description:`Ordered input images (up to ${c.maxImages}).`};
+  const c=s.capabilities, video=c.outputTypes.includes('video'), gpt=s.protocol==='openai';
+  const required=c.promptRequired??((!video && s.protocol!=='gemini')||s.protocol==='minimax');
+  const p={prompt:{type:'string',...(required && {required:true}),description:'Desired content or changes.'}};
+  if (c.negativePrompt) p.negative_prompt={type:'string',description:'Content to avoid.'};
+  if (c.seed) p.seed={type:'integer',description:'Random seed.'};
+  if (c.strength) p.strength={type:'number',description:'Degree of change from the source image.'};
+  if (c.maxImages) p.images={type:'array',items:{type:'string'},...(c.requireImages&&{required:true}),description:`${video?'Reference images without fixed timing':'Ordered input images'} (up to ${c.maxImages}).`};
   if (c.outputTypes.length>1) p.type={type:'string',enum:c.outputTypes,description:'Output type.'};
   if (c.maxCount>1) p.count=integerRange(1,c.maxCount,'Number of outputs.');
   if (c.customSize || c.resolutions?.length) {
@@ -38,11 +44,22 @@ export function mediaParameters(s) {
   if (c.maxFrames) p.frame_count=integerRange(2,c.maxFrames,'Number of GIF frames.');
   if (c.maxFrameDuration) p.frame_duration=integerRange(c.minFrameDuration||1,c.maxFrameDuration,'GIF frame delay in milliseconds.');
   if (c.maxDuration) p.duration=integerRange(c.minDuration||1,c.maxDuration,'Video duration in seconds.');
-  if (c.firstFrame) p.first_frame={type:'string',description:'Image that starts the video.'};
-  if (c.lastFrame) p.last_frame={type:'string',description:'Image that ends the video.'};
-  if (c.maxKeyframes) p.keyframes={type:'array',items:{type:'object',additionalProperties:false,properties:{image:{type:'string',required:true},timestamp_s:{type:'number',required:true,description:'Interior time in seconds, in thirds.'}}},description:`Images pinned to specific times (up to ${c.maxKeyframes}).`};
+  if (c.firstFrame) p.first_frame={type:'string',...(c.requireFirstFrame&&{required:true}),description:'Image that starts the video.'};
+  if (c.lastFrame) p.last_frame={type:'string',...(c.requireLastFrame&&{required:true}),description:'Image that ends the video.'};
+  if (c.maxKeyframes) p.keyframes={type:'array',items:{type:'object',additionalProperties:false,properties:{image:{type:'string',required:true},timestamp_s:{type:'number',required:true,description:s.protocol==='grok-video'?'Interior time in seconds, in thirds.':'Interior time in seconds.'}}},description:`Images pinned to specific times (up to ${c.maxKeyframes}).`};
   if (c.audio) p.audio={type:'boolean',description:'Generate an audio track.'};
-  if (c.maxVoices) p.voices={type:'array',items:{type:'string'},description:`Speaker voice IDs${c.customVoices?' or authorized HTTPS audio URLs':''} (up to ${c.maxVoices}).`};
+  if (c.maxVideos) p.videos={type:'array',items:{type:'string'},description:`Reference videos (up to ${c.maxVideos}).`};
+  if (c.maxReferenceAudio) p.reference_audio={type:'array',items:{type:'string'},description:`Reference audio clips (up to ${c.maxReferenceAudio}).`};
+  if (c.sourceVideo) p.source_video={type:'string',description:'Video to modify or extend.'};
+  if (c.fps?.length) p.fps={type:'integer',enum:c.fps.map(Number),description:'Output frames per second.'};
+  if (c.maxShots) p.shots={type:'array',items:{type:'object',additionalProperties:false,properties:{
+    prompt:{type:'string',required:true,description:'Shot content.'},duration:{type:'number',required:true,description:'Shot duration in seconds.'},
+  }},description:`Ordered shots with individual prompts and durations (up to ${c.maxShots}).`};
+  if (c.maxVoices) p.voices={type:'array',items:{type:'string'},description:s.protocol==='grok-video'||s.videoProtocolConfig?.request?.voices ? `Speaker voice IDs${c.customVoices?' or authorized HTTPS audio URLs':''} (up to ${c.maxVoices}).` : `Authorized reference audio URLs over HTTPS (up to ${c.maxVoices}).`};
+  for (const {name,type,description,enum:options,default:value,min,max} of s.extensions??[]) {
+    const limits=[min!==undefined&&`Min ${min}.`,max!==undefined&&`Max ${max}.`].filter(Boolean);
+    p[name]={type,description:[description,...limits].join(' '),...(options&&{enum:options}),...(value!==undefined&&{default:value})};
+  }
   for (const [key,v] of Object.entries(mediaDefaults(s))) {
     if (!p[key] || s.legacy && c.outputTypes.includes('gif') && ['resolution','count'].includes(key)) continue;
     p[key].default=v;
@@ -59,7 +76,7 @@ export function prepareMedia(s,args,fields) {
   if (type!=='image') delete defaults.format;
   if (s.legacy && (type==='gif'||args.images?.length)) delete defaults.resolution;
   if (type==='gif' || type==='svg') delete defaults.count;
-  if (args.first_frame || args.task==='upscale' || args.images?.length || /^\d+x\d+$/.test(args.resolution??defaults.resolution)) delete defaults.aspect_ratio;
+  if (args.first_frame || args.last_frame || args.task==='upscale' || args.images?.length || /^\d+x\d+$/.test(args.resolution??defaults.resolution)) delete defaults.aspect_ratio;
   if (s.protocol==='gemini' && (args.mask || args.task==='upscale' && defaults.resolution==='1K')) delete defaults.resolution;
   if (type==='gif') delete defaults.background;
   if (args.aspect_ratio && defaults.resolution==='auto') delete defaults.resolution;
@@ -68,8 +85,24 @@ export function prepareMedia(s,args,fields) {
     delete defaults.format;
     delete defaults.complexity;
   }
-  const a={...defaults,...args,type,images:args.images===undefined ? [] : structuredClone(args.images)};
-  if (!Array.isArray(a.images) || a.images.length>(c.maxImages||0)) throw Error('Invalid input image count.');
+  const a={...defaults,...args,...extensionValues(s,args),type,images:args.images===undefined ? [] : structuredClone(args.images)};
+  if (a.seed!==undefined&&!Number.isSafeInteger(a.seed)) throw Error('Invalid seed.');
+  if (a.negative_prompt!==undefined&&typeof a.negative_prompt!=='string') throw Error('Invalid negative prompt.');
+  if (a.strength!==undefined&&(!Number.isFinite(a.strength)||a.strength<0||a.strength>1||!a.images?.length)) throw Error('Strength requires an input image and a value from 0 to 1.');
+  if (a.shots!==undefined) {
+    if (!Array.isArray(a.shots)||!a.shots.length||a.shots.length>(c.maxShots||0)) throw Error('Invalid shot count.');
+    let total=0;
+    for (const shot of a.shots) {
+      if (typeof shot?.prompt!=='string'||!shot.prompt.trim()||!Number.isFinite(shot.duration)||shot.duration<=0||Object.keys(shot).some(k=>k!=='prompt'&&k!=='duration')) throw Error('Each shot requires a prompt and positive duration.');
+      total+=shot.duration;
+    }
+    if (args.duration!==undefined&&Math.abs(total-args.duration)>1e-8) throw Error('Shot durations must add up to the video duration.');
+    a.duration=args.duration??(Math.abs(total-Math.round(total))<1e-8?Math.round(total):total);
+  }
+  for (const [key,limit] of [['videos',c.maxVideos],['reference_audio',c.maxReferenceAudio]]) {
+    if (a[key]!==undefined&&(!Array.isArray(a[key])||a[key].length>(limit||0))) throw Error(`Invalid ${key} count.`);
+  }
+  if (!Array.isArray(a.images) || a.images.length>(c.maxImages||0)||c.requireImages&&!a.images.length) throw Error('Invalid input image count.');
   for (const [key,field] of Object.entries(fields)) {
     if (a[key]!==undefined && field.enum && !field.enum.includes(a[key])) throw Error(`Invalid ${key}.`);
   }
@@ -79,9 +112,9 @@ export function prepareMedia(s,args,fields) {
     if (a.aspect_ratio!==undefined && !/^[1-9]\d*:[1-9]\d*$/.test(a.aspect_ratio)) throw Error('Expected a positive W:H aspect ratio.');
   }
   if (!c.customSize && a.resolution!==undefined && !c.resolutions?.includes(a.resolution)) throw Error('Unsupported resolution.');
-  if (type==='video') validateVideo(a,c);
+  if (type==='video') validateVideo(a,c,s.protocol,s);
   else {
-    if (!a.prompt?.trim() && !(s.protocol==='gemini' && (a.task || type==='svg'))) throw Error('A prompt is required.');
+    if (!a.prompt?.trim() && !(s.protocol==='gemini' && (a.task || type==='svg')) && !(c.promptRequired===false && a.images.length)) throw Error('A prompt is required.');
     a.count??=1;
     if (!Number.isSafeInteger(a.count)||a.count<1||a.count>(c.maxCount||1)) throw Error('Invalid output count.');
   }

@@ -86,7 +86,7 @@ export function installApi(ctx, config, onSave, taskStore = createTaskStore()) {
   });
   route(`${ROOT}/models`, ['POST'], async request => {
     const body = await readJson(request);
-    return json({ models: await state.discover(body.url, body.apiKey, body.id, body.useSavedKey, body.configRevision, body.protocol, body.auth) });
+    return json(await state.discover(body.url, body.apiKey, body.id, body.useSavedKey, body.configRevision, body.protocol, body.auth, true));
   });
   route(`${ROOT}/selection`, ['GET', 'POST'], async request => {
     const url = new URL(request.url);
@@ -94,7 +94,7 @@ export function installApi(ctx, config, onSave, taskStore = createTaskStore()) {
     if (!sessionId) return failure(Error('A session id is required.'));
     if (request.method === 'GET') return json(await state.selection(sessionId));
     const body = await readJson(request);
-    const selected = await state.setSelection(sessionId, body.id, body.resolution);
+    const selected = await state.setSelection(sessionId, body.id, body.resolution,body.slot);
     toolApi?.refreshSelections(sessionId);
     return json(selected);
   });

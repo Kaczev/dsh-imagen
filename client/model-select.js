@@ -74,18 +74,23 @@ function createImagenModelSelect({ R, ui, createPortal, t: text, glyph }) {
     const label = (zh, en) => typeof text === 'function' ? text(zh, en) : en;
     const clsx = (...parts) => parts.filter(Boolean).join(' ');
     const names = {
-        model: () => label('媒体模型', 'Media model'), resolution: () => label('分辨率', 'Resolution'),
+        model: kind => kind === 'video' ? label('视频模型', 'Video model') : label('图片模型', 'Image model'), resolution: () => label('分辨率', 'Resolution'),
         off: () => label('关闭生成', 'Media off'), search: () => label('搜索模型', 'Search models'),
         clear: () => label('清除搜索', 'Clear search'), noResults: () => label('没有匹配的模型', 'No matching models'),
         empty: () => label('请在「插件 → Imagen → 配置」中添加模型或工作流', 'Add a model or workflow in Plugins → Imagen → Configuration'),
         loading: () => label('正在读取…', 'Loading…'), retry: () => label('重试', 'Retry'),
     };
-    return function ImagenModelSelect({ models = [], selected = null, onSelect = () => {}, onOpen = () => {}, loading = false, error = null, onRetry = () => {}, sessionId }) {
+    return function ImagenModelSelect({ models = [], selected = null, onSelect = () => {}, onOpen = () => {}, loading = false, error = null, onRetry = () => {}, sessionId, mediaType = 'image' }) {
         const [open, setOpen] = useState(false), [pane, setPane] = useState('root'), [query, setQuery] = useState(''), [highlightedIndex, setHighlightedIndex] = useState(null);
         const rootRef = useRef(null), triggerRef = useRef(null), searchRef = useRef(null), menuRef = useRef(null), groupsRef = useRef(null), rowRefs = useRef([]);
         const id = useId().replaceAll(':', '');
         const anchorStyle = { '--dsh-model-anchor': `--dsh-model-${id}` };
-        const available = useMemo(() => Array.isArray(models) ? models.filter(model => model && model.id !== 'off') : [], [models]);
+        const available = useMemo(() => Array.isArray(models) ? models.filter(model => {
+            if (!model || model.id === 'off') return false;
+            const outputs = model.outputTypes ?? model.capabilities?.outputTypes;
+            const isVideo = model.kind !== 'comfy' && (model.mediaType === 'video' || outputs?.includes('video') || ['video', 'grok-video', 'seedance-ark', 'minimax-video-v2', 'happywan-dashscope'].includes(model.protocol));
+            return mediaType === 'video' ? isVideo : !isVideo;
+        }) : [], [models, mediaType]);
         const showSearch = available.length > 4;
         const active = available.find(model => model.id === selected?.id);
         const selectedOff = selected?.id === 'off';
@@ -119,7 +124,7 @@ function createImagenModelSelect({ R, ui, createPortal, t: text, glyph }) {
         const choices = tiers;
         const currentTier = choices.includes(selected?.resolution) ? selected.resolution : defaultTier(active);
         const currentLabel = currentTier;
-        const displayName = active?.name || (selectedOff ? names.off() : names.model());
+        const displayName = active?.name || (selectedOff ? names.off() : names.model(mediaType));
         const mode = active ? 'active' : selectedOff ? 'off' : loading ? 'loading' : 'off';
         const close = (restoreFocus = false) => {
             setOpen(false);
@@ -246,16 +251,17 @@ function createImagenModelSelect({ R, ui, createPortal, t: text, glyph }) {
             }
         };
         let rowIndex = 0;
-        const currentAria = loading && !active && !selectedOff ? names.loading() : `${names.model()} · ${displayName}${hasResolution ? ` · ${currentLabel}` : ''}`;
-        const menu = open && R.createElement(MenuSurface, { ref: menuRef, id: `${id}-menu`, className: 'imn-ms-menu', style: anchorStyle, role: pane === 'model' ? 'group' : 'menu', 'aria-label': pane === 'resolution' ? names.resolution() : names.model(), 'aria-busy': loading },
+        const status = active ? displayName : mode === 'loading' ? names.loading() : label('已关闭', 'Off');
+        const currentAria = `${names.model(mediaType)} · ${status}${hasResolution ? ` · ${currentLabel}` : ''}`;
+        const menu = open && R.createElement(MenuSurface, { ref: menuRef, id: `${id}-menu`, className: 'imn-ms-menu', style: anchorStyle, role: pane === 'model' ? 'group' : 'menu', 'aria-label': pane === 'resolution' ? names.resolution() : names.model(mediaType), 'aria-busy': loading },
             pane === 'root' && R.createElement(R.Fragment, null,
-                R.createElement('button', { type: 'button', role: 'menuitem', className: 'imn-ms-cell', onClick: () => drill('model') }, R.createElement('span', { className: 'imn-ms-cellLabel' }, names.model()), R.createElement('span', { className: 'imn-ms-cellValue' }, displayName), R.createElement(IconChevronRightOutlineRegular, { className: 'imn-ms-cellChevron' })),
+                R.createElement('button', { type: 'button', role: 'menuitem', className: 'imn-ms-cell', onClick: () => drill('model') }, R.createElement('span', { className: 'imn-ms-cellLabel' }, names.model(mediaType)), R.createElement('span', { className: 'imn-ms-cellValue' }, displayName), R.createElement(IconChevronRightOutlineRegular, { className: 'imn-ms-cellChevron' })),
                 hasResolution && R.createElement('button', { type: 'button', role: 'menuitem', className: 'imn-ms-cell', onClick: () => drill('resolution') }, R.createElement('span', { className: 'imn-ms-cellLabel' }, names.resolution()), R.createElement('span', { className: 'imn-ms-cellValue' }, currentLabel), R.createElement(IconChevronRightOutlineRegular, { className: 'imn-ms-cellChevron' }))),
             pane === 'model' && R.createElement(R.Fragment, null,
                 showSearch && R.createElement('div', { className: 'imn-ms-searchRow' }, R.createElement(Input, { ref: searchRef, className: clsx('imn-ms-search', query && 'imn-ms-searchWithQuery'), type: 'text', role: 'searchbox', 'aria-controls': `${id}-models`, 'aria-activedescendant': activeIndex >= 0 ? `${id}-model-${activeIndex}` : undefined, 'aria-label': names.search(), placeholder: names.search(), value: query, readOnly: loading, onChange: event => changeQuery(event.target.value) }), query && R.createElement('button', { type: 'button', className: 'imn-ms-searchClear', 'aria-label': names.clear(), disabled: loading, onClick: () => { changeQuery(''); searchRef.current?.focus(); } }, R.createElement(IconCloseFillRegular, null))),
                 loading && R.createElement('div', { className: 'imn-ms-status', role: 'status' }, names.loading()),
                 error && R.createElement('div', { className: 'imn-ms-error', role: 'alert' }, R.createElement('span', null, typeof error === 'string' ? error : error.message || String(error)), R.createElement('button', { type: 'button', className: 'imn-ms-retry', onClick: onRetry }, names.retry())),
-                R.createElement('div', { ref: groupsRef, id: `${id}-models`, className: clsx('imn-ms-groups', 'scrollable'), role: 'menu', 'aria-label': names.model(), hidden: !visibleModels.length }, groups.map(group => {
+                R.createElement('div', { ref: groupsRef, id: `${id}-models`, className: clsx('imn-ms-groups', 'scrollable'), role: 'menu', 'aria-label': names.model(mediaType), hidden: !visibleModels.length }, groups.map(group => {
                     const items = group.models.map(model => {
                         const index = rowIndex++, isSelected = selected?.id === model.id;
                         return R.createElement('button', { ref: node => { rowRefs.current[index] = node; }, key: model.id, id: `${id}-model-${index}`, type: 'button', role: 'menuitemradio', 'aria-checked': isSelected, tabIndex: showSearch ? -1 : 0, 'data-highlighted': index === activeIndex ? '' : undefined, className: clsx('imn-ms-option', 'imn-ms-modelOption', isSelected && 'imn-ms-selected', index === activeIndex && 'imn-ms-optionActive'), disabled: loading, title: model.name, onFocus: () => setHighlightedIndex(index), onMouseMove: () => {
@@ -272,7 +278,7 @@ function createImagenModelSelect({ R, ui, createPortal, t: text, glyph }) {
                 R.createElement('div', { className: clsx('imn-ms-groups', 'scrollable') }, ...choices.map(resolution => R.createElement('button', { key: resolution, type: 'button', role: 'menuitemradio', 'aria-checked': currentTier === resolution, className: clsx('imn-ms-option', currentTier === resolution && 'imn-ms-selected'), disabled: loading, onClick: () => chooseResolution(resolution) }, R.createElement('span', { className: 'imn-ms-optionCopy' }, R.createElement('span', { className: 'imn-ms-modelName' }, resolution)), R.createElement('span', { className: 'imn-ms-check' }, currentTier === resolution ? R.createElement(IconCheckOutlineRegular, null) : null))))));
         return R.createElement('div', { ref: rootRef, className: clsx('imn-ms-root', 'imn-composer'), 'data-state': mode, onKeyDown, onBlur: event => { if (event.relatedTarget instanceof Node && (rootRef.current?.contains(event.relatedTarget) || menuRef.current?.contains(event.relatedTarget))) return; close(); } },
             R.createElement('button', { ref: triggerRef, type: 'button', className: 'imn-ms-trigger', 'data-state': mode, style: anchorStyle, 'aria-label': currentAria, 'aria-haspopup': 'menu', 'aria-expanded': open, 'aria-controls': open ? `${id}-menu` : undefined, title: currentAria, 'aria-busy': loading, onClick: () => open ? close(true) : enter() },
-                glyph(mode === 'off' ? 'image-off' : 'image', 16, 'imn-ms-triggerIcon'),
+                glyph(mode === 'off' ? `${mediaType}-off` : mediaType, 16, 'imn-ms-triggerIcon'),
                 R.createElement('span', { className: 'imn-ms-triggerLabel' }, displayName),
                 hasResolution && !!currentTier && R.createElement('span', { className: 'imn-ms-triggerEffort' }, currentTier),
                 loading ? R.createElement(StateDot, { state: 'ongoing' }) : R.createElement(IconChevronDownOutlineRegular, { className: clsx('imn-ms-chevron', open && 'imn-ms-chevronOpen') })),

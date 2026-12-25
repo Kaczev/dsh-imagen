@@ -115,7 +115,7 @@ test('controlled selector preserves Imagen model, resolution, Off and provider c
   const initial=render();assert.match(selectTrigger(initial).props['aria-label'],/Portrait Flow/);assert.match(selectTrigger(initial).props['aria-label'],/4096/);
   selectTrigger(initial).props.onClick();let tree=render();findButton(tree,'Resolution').props.onClick();tree=render();findButton(tree,'1536').props.onClick();
   assert.equal(JSON.stringify(calls.at(-1)),JSON.stringify({id:'comfy:portrait',resolution:1536}));
-  tree=render();selectTrigger(tree).props.onClick();tree=render();findButton(tree,'Media model').props.onClick();tree=render();
+  tree=render();selectTrigger(tree).props.onClick();tree=render();findButton(tree,'Image model').props.onClick();tree=render();
   assert.deepEqual(nodes(tree,'menu-group').map(group=>group.props.label),['ComfyUI','Studio','Other']);
   const off = findButton(tree,'Media off');
   off.props.onMouseMove();
@@ -127,7 +127,7 @@ test('controlled selector preserves Imagen model, resolution, Off and provider c
   assert.equal(nodes(tree,'button').find(n=>n.props.title==='Portrait Flow').props['data-highlighted'],'');
   assert.equal(calls.length,1);
   findButton(tree,'Media off').props.onClick();assert.equal(JSON.stringify(calls.at(-1)),JSON.stringify({id:'off',resolution:''}));
-  assert.match(selectTrigger(render()).props['aria-label'],/Media off/);
+  assert.equal(selectTrigger(render()).props['aria-label'],'Image model · Off');
 });
 test('search appears only above four Imagen models and ranks model names',()=>{
   const app=modelSelectHarness(),short=app.render({models:modelOptions.slice(0,4),selected:{id:'off',resolution:''}});
@@ -144,7 +144,7 @@ test('keyboard search can select a match and Escape returns from a drilled pane'
   input.props.onChange({target:{value:'wide'}});tree=app.render(props);assert.ok(nodes(tree,'button').some(n=>n.props.title==='Wide Canvas'));
   const key=(key,target=control)=>tree.props.onKeyDown({key,target,nativeEvent:{isComposing:false},preventDefault(){}});
   key('Enter');assert.equal(JSON.stringify(calls.at(-1)),JSON.stringify({id:'api:other:wide',resolution:4096}));
-  tree=app.render({...props,selected:{id:'api:other:wide',resolution:4096}});selectTrigger(tree).props.onClick();tree=app.render({...props,selected:{id:'api:other:wide',resolution:4096}});findButton(tree,'Media model').props.onClick();tree=app.render({...props,selected:{id:'api:other:wide',resolution:4096}});
+  tree=app.render({...props,selected:{id:'api:other:wide',resolution:4096}});selectTrigger(tree).props.onClick();tree=app.render({...props,selected:{id:'api:other:wide',resolution:4096}});findButton(tree,'Image model').props.onClick();tree=app.render({...props,selected:{id:'api:other:wide',resolution:4096}});
   const escape=tree.props.onKeyDown;escape({key:'Escape',target:{},nativeEvent:{isComposing:false},preventDefault(){}});tree=app.render({...props,selected:{id:'api:other:wide',resolution:4096}});assert.ok(findButton(tree,'Resolution'));
 });
 test('controlled loading, errors, retry and session changes remain explicit',()=>{
@@ -159,11 +159,11 @@ test('switching media models displays concrete resolution tiers and respects hid
   let selected={id:models[0].id,resolution:'1080p'};
   const render=()=>app.render({models,selected,onSelect:next=>{selected=next;}});
   const pick=name=>findButton(render(),name).props.onClick();
-  const choose=name=>{selectTrigger(render()).props.onClick();pick('Media model');pick(name);};
+  const choose=name=>{selectTrigger(render()).props.onClick();pick('Image model');pick(name);};
   choose('Scene');assert.equal(selected.resolution,'');assert.match(selectTrigger(render()).props.title,/720p/);
   choose('Film');assert.equal(selected.resolution,'');assert.match(selectTrigger(render()).props.title,/720p/);
   selectTrigger(render()).props.onClick();pick('Resolution');assert.equal(findButton(render(),'Provider default'),undefined);
-  assert.equal(findButton(render(),'Auto'),undefined);pick('Back');assert.ok(findButton(render(),'Media model'));
+  assert.equal(findButton(render(),'Auto'),undefined);pick('Back');assert.ok(findButton(render(),'Image model'));
   assert.equal(selected.resolution,'');selectTrigger(render()).props.onClick();
   selectTrigger(render()).props.onClick();pick('Resolution');pick('1080p');assert.equal(selected.resolution,'1080p');
   selectTrigger(render()).props.onClick();pick('Resolution');pick('720p');assert.equal(selected.resolution,'');
@@ -174,7 +174,7 @@ test('successful settings save reloads the mounted composer catalog',async()=>{
   let saved=false;const app=harness((path,body)=>{if(path.endsWith('config')){if(body)saved=true;return cfg;}return saved?catalog:{options:[],id:''};});
   const settings=settingsView(app),pane=app.mount(app.slots.get('imagen'),{sessionId:'s'});
   settings();pane();await tick();await click(editProvider(app,settings),'Apply');await tick();const picker=pane().children[1];assert.match(trigger(app.mount(picker.type,picker.props)()).props.title,/Flow/);
-  await picker.props.onSelect({id:'off',resolution:''});assert.deepEqual(app.calls.at(-1),{path:'./api/imagen/selection?session=s',body:{id:'off',resolution:''},credentials:'same-origin'});
+  await picker.props.onSelect({id:'off',resolution:'',slot:'image'});assert.deepEqual(app.calls.at(-1),{path:'./api/imagen/selection?session=s',body:{id:'off',resolution:'',slot:'image'},credentials:'same-origin'});
 });
 test('composer follows workflow activations and defers refresh during a manual selection', async () => {
   const sources = [];
@@ -221,6 +221,30 @@ test('composer follows workflow activations and defers refresh during a manual s
   assert.equal(source.onmessage,null);
   assert.equal(sources[1].url,'./api/imagen/selection-events?session=other');
   assert.equal(pane({sessionId:'other'}).children[1].props.selected.id,initial.id);
+});
+
+test('composer accepts separate image and video catalogs and sends the selected slot', async () => {
+  const current={image:{id:'api:image:one',resolution:'1024',options:[{id:'api:image:one',name:'Still',outputTypes:['image'],resolutions:[1024]}]},video:{id:'api:video:one',resolution:'720p',options:[{id:'api:video:one',name:'Clip',outputTypes:['video'],resolutions:['720p']}]}};
+  const app=harness((path,body)=>body?body:current),pane=app.mount(app.slots.get('imagen'),{sessionId:'split'});
+  pane();await tick();
+  const image=pane().children[1],video=pane().children[2];
+  assert.equal(image.props.selected.id,'api:image:one');assert.equal(video.props.selected.id,'api:video:one');
+  const icons=new Set();
+  for(const picker of [image,video])for(const off of [false,true]){
+    const props=off?{...picker.props,selected:{id:'off'}}:picker.props;
+    const button=trigger(app.mount(picker.type,props)());
+    assert.ok(button.props.title.startsWith(picker===video?'Video model':'Image model'));
+    if(off)assert.equal(button.props.title,picker===video?'Video model · Off':'Image model · Off');
+    assert.equal(button.props['data-state'],off?'off':'active');
+    const icon=nodes(button,'svg').find(node=>node.props.className==='imn-ms-triggerIcon');
+    assert.ok(nodes(icon,'path')[0].props.d);
+    icons.add(JSON.stringify(icon.children));
+  }
+  assert.equal(icons.size,4,'Image and video each need distinct on/off glyphs');
+  await image.props.onSelect({id:'api:image:one',resolution:'1024'});
+  assert.deepEqual(app.calls.at(-1).body,{id:'api:image:one',resolution:'1024',slot:'image'});
+  await video.props.onSelect({id:'api:video:one',resolution:'720p'});
+  assert.deepEqual(app.calls.at(-1).body,{id:'api:video:one',resolution:'720p',slot:'video'});
 });
 
 test('saving preserves embedded graph and internal settings and clears the write-only key',async()=>{
@@ -309,7 +333,7 @@ test('model catalog opens above advanced settings and new rows expand with label
   const initial=nodes(render(),'switch')[0];
   assert.equal(initial.props.checked,false);
   assert.equal(initial.props.disabled,false);
-  const help=nodes(render(),'tooltip').find(n=>n.children[0]?.children[0]==='?').props.label;
+  const help=nodes(render(),'tooltip').find(n=>n.children[0]?.children[0]==='?'&&n.props.label.includes('Hiding the picker')).props.label;
   assert.match(help,/Hiding the picker keeps your default/);
   assert.match(help,/model can still specify a resolution/);
   initial.props.onChange(true);
@@ -406,6 +430,41 @@ const apiRows=tree=>nodes(tree,'div').filter(n=>n.props['data-row-key']);
 const idInput=(tree,index=1)=>nodes(tree,'input').find(n=>n.props['aria-label']==='Model ID '+index);
 const modalOf=view=>nodes(view(),'dialog')[0];
 const dataOf=view=>connectionOf(view()).props.c;
+test('protocol choices say what the API does and show matching help',async()=>{
+  const app=harness((_,body)=>body||cfg,'zh'),page=settingsView(app);page();await tick();const card=editProvider(app,page);
+  click(card,'添加模型');enter(nodes(card(),'input').find(node=>node.props['aria-label']==='模型 ID 1'),'media-model');
+  const protocol=()=>selectField(card(),'接口协议');
+  const labels=nodes(protocol(),'option').map(option=>option.children[0]);
+  assert.ok(labels.includes('视频 · POST /videos/generations（mode）'));
+  assert.ok(labels.includes('视频 · POST /model/generateVideo'));
+  assert.ok(labels.includes('图片 · POST /model/generateImage'));
+  assert.ok(labels.includes('视频 · POST /videos（input_references）'));
+  assert.ok(labels.includes('图片 · POST /images（input_references）'));
+  assert.ok(labels.includes('OpenAI Images · POST /images/generations'));
+  assert.ok(labels.includes('Gemini · POST /models/{model}:generateContent'));
+  assert.ok(labels.includes('Grok Videos · POST /videos/generations'));
+  assert.ok(labels.includes('Seedance Ark · POST /contents/generations/tasks'));
+  assert.ok(labels.includes('MiniMax V2 · POST /video_generation'));
+  assert.ok(labels.includes('HappyWan · POST /services/aigc/video-generation/video-synthesis'));
+  const help=()=>nodes(card(),'tooltip').find(node=>node.children[0]?.children[0]==='?'&&node.props.label.includes('JSON 有 model'));
+  enter(protocol(),'mode-video');assert.match(help().props.label,/POST \{API 基础地址\}\/videos\/generations/);assert.match(help().props.label,/mode.*GET \{API 基础地址\}\/videos\/\{task_id\}/);
+  enter(protocol(),'prediction-image');const imageHelp=nodes(card(),'tooltip').find(node=>node.children[0]?.children[0]==='?'&&node.props.label.includes('图片字段为 images'));
+  assert.match(imageHelp.props.label,/POST \{API 基础地址\}\/model\/generateImage/);assert.match(imageHelp.props.label,/image_urls/);assert.match(imageHelp.props.label,/GET \{API 基础地址\}\/model\/prediction\/\{task_id\}/);
+  enter(protocol(),'unified-video');const unifiedHelp=nodes(card(),'tooltip').find(node=>node.children[0]?.children[0]==='?'&&node.props.label.includes('input_references\[\]'));
+  assert.match(unifiedHelp.props.label,/POST \{API 基础地址\}\/videos/);assert.match(unifiedHelp.props.label,/frame_images/);assert.match(unifiedHelp.props.label,/GET \{API 基础地址\}\/videos\/\{task_id\}/);
+  enter(protocol(),'grok-video');const grokHelp=nodes(card(),'tooltip').find(node=>node.children[0]?.children[0]==='?'&&node.props.label.includes('reference_images'));
+  assert.match(grokHelp.props.label,/POST \{API 基础地址\}\/videos\/generations/);assert.match(grokHelp.props.label,/last_frame/);assert.match(grokHelp.props.label,/GET \{API 基础地址\}\/videos\/\{task_id\}/);
+  enter(protocol(),'seedance');const seedanceHelp=nodes(card(),'tooltip').find(node=>node.children[0]?.children[0]==='?'&&node.props.label.includes('content\[\]'));
+  assert.match(seedanceHelp.props.label,/POST \{API 基础地址\}\/contents\/generations\/tasks/);assert.match(seedanceHelp.props.label,/first_frame/);assert.match(seedanceHelp.props.label,/GET \{API 基础地址\}\/contents\/generations\/tasks\/\{task_id\}/);
+  enter(protocol(),'minimax');const minimaxHelp=nodes(card(),'tooltip').find(node=>node.children[0]?.children[0]==='?'&&node.props.label.includes('content\[\]\.type'));
+  assert.match(minimaxHelp.props.label,/POST \{API 基础地址\}\/video_generation/);assert.match(minimaxHelp.props.label,/GET \{API 基础地址\}\/query\/video_generation\/\{task_id\}/);
+  enter(protocol(),'happywan');const happywanHelp=nodes(card(),'tooltip').find(node=>node.children[0]?.children[0]==='?'&&node.props.label.includes('X-DashScope-Async'));
+  assert.match(happywanHelp.props.label,/POST \{API 基础地址\}\/services\/aigc\/video-generation\/video-synthesis/);assert.match(happywanHelp.props.label,/input\.media/);assert.match(happywanHelp.props.label,/GET \{API 基础地址\}\/tasks\/\{task_id\}/);
+  enter(protocol(),'gemini');const geminiHelp=nodes(card(),'tooltip').find(node=>node.children[0]?.children[0]==='?'&&node.props.label.includes('inlineData'));
+  assert.match(geminiHelp.props.label,/POST \{API 基础地址\}\/models\/\{model\}:generateContent/);
+  enter(protocol(),'openai');const openaiHelp=nodes(card(),'tooltip').find(node=>node.children[0]?.children[0]==='?'&&node.props.label.includes('/images/edits'));
+  assert.match(openaiHelp.props.label,/POST \{API 基础地址\}\/images\/generations/);assert.match(openaiHelp.props.label,/multipart POST \{API 基础地址\}\/images\/edits/);
+});
 test('newly fetched image models accept references by default; disabling them survives rediscovery',async()=>{
   const app=harness((path,body)=>path.endsWith('models')?{models:['gpt-image-2.6','my-model']}:body||cfg);
   const page=settingsView(app);page();await tick();const card=editProvider(app,page);
@@ -488,6 +547,95 @@ test('hand-entered IDs prefill only new untouched models; only the connection co
   assert.deepEqual(saved.defaults,{resolution:'1440p',aspect_ratio:'1:1',duration:24,audio:false});
   assert.equal(saved.capabilities.maxVoices,0);assert.equal(saved.capabilities.maxDuration,30);
   assert.deepEqual(saved.capabilities.resolutions,['480p','720p','1080p','1440p']);
+});
+test('public upload permission starts off and expires when the connection address changes',async()=>{
+  const app=harness((_,body)=>body||cfg),settings=settingsView(app);settings();await tick();const card=editProvider(app,settings);
+  click(card,'Advanced settings');
+  const consent=()=>nodes(card(),'switch').at(-1).props;
+  const url=value=>enter(fieldControl(card(),'API base URL (include /v1 if required)'),value);
+  assert.equal(consent().checked,false);assert.equal(consent().disabled,false);
+  consent().onChange(true);assert.equal(dataOf(settings).allowPublicUploads,true);
+  url('');assert.equal(consent().checked,false);assert.equal(consent().disabled,true);
+  url('https://different.invalid/v1');assert.equal(consent().checked,false);
+  await click(card,'Apply');assert.equal(app.calls.at(-1).body.connections[0].allowPublicUploads,false);
+});
+test('catalog records prefill only new rows and never grant upload permission',async()=>{
+  const id='seedance-2.0-time',record={id,max_duration:12,modes:['omni'],max_images:3,max_audios:2,allowPublicUploads:true};
+  const data={...cfg,connections:[{...cfg.connections[0],url:'https://video.example.invalid',protocol:'mode-video'}]};
+  const app=harness((p,body)=>p.endsWith('models')?{models:[id],catalog:{[id]:record}}:body||data);
+  const settings=settingsView(app);settings();await tick();const card=editProvider(app,settings);
+  const discover=async()=>{await click(card,'Fetch available models');btn(modalOf(card).props.footer,'Update list').props.onClick();};
+  await discover();const row=dataOf(settings).models[0];
+  assert.equal(row.protocol,'mode-video');assert.equal(row.capabilities.maxDuration,12);
+  assert.equal(row.capabilities.maxImages,3);assert.equal(row.capabilities.maxReferenceAudio,2);
+  assert.ok(!dataOf(settings).allowPublicUploads);assert.ok(!row.allowPublicUploads);
+  record.max_duration=8;await discover();assert.equal(dataOf(settings).models[0],row);
+  await click(card,'Apply');assert.equal(app.calls.at(-1).body.connections[0].models[0].capabilities.maxDuration,12);
+});
+test('new models prefill by ID and keep a manually selected protocol on further edits',async()=>{
+  const data={...cfg,connections:[{...cfg.connections[0],url:'https://video.example.invalid'}]};
+  const app=harness((_,body)=>body||data),settings=settingsView(app);settings();await tick();const card=editProvider(app,settings);
+  click(card,'Add model');enter(idInput(card()),'minimax-h3-time');
+  assert.equal(selectField(card(),'Protocol').props.value,'mode-video');
+  enter(selectField(card(),'Protocol'),'unified-image');enter(idInput(card()),'my-model');
+  await click(card,'Apply');assert.equal(app.calls.at(-1).body.connections[0].models[0].protocol,'unified-image');
+});
+test('alternate routes are manual and never carried over when switching protocols',async()=>{
+  const app=harness((_,body)=>body||cfg),settings=settingsView(app);settings();await tick();const card=editProvider(app,settings);
+  click(card,'Add model');enter(idInput(card()),'my-film');enter(selectField(card(),'Protocol'),'seedance');
+  const route=()=>selectField(card(),'API route');assert.equal(route().props.value,'');
+  enter(route(),'ark');assert.equal(dataOf(settings).models[0].routeVariant,'ark');
+  enter(selectField(card(),'Protocol'),'minimax');assert.equal(route().props.value,'');
+  enter(route(),'minimax');await click(card,'Apply');
+  assert.equal(app.calls.at(-1).body.connections[0].models[0].routeVariant,'minimax');
+});
+test('additional parameters block incomplete or invalid drafts and preserve typed defaults',async()=>{
+  const app=harness((_,body)=>body||cfg),settings=settingsView(app);settings();await tick();const card=editProvider(app,settings);
+  click(card,'Add model');enter(idInput(card()),'film');enter(selectField(card(),'Protocol'),'unified-video');
+  const row=()=>nodes(card(),'div').filter(n=>n.props.className==='imn-ms-extensionRow').at(-1);
+  const set=(label,value)=>enter(fieldControl(row(),label),value);
+  const add=(name,type)=>{click(card,'Add parameter');set('Name',name);enter(selectField(row(),'Type'),type);set('Request path','options.'+name);};
+  add('steady','boolean');const before=app.calls.length;await click(card,'Apply');assert.equal(app.calls.length,before);
+  set('Parameter description','Stabilize camera');enter(selectField(row(),'Default'),'false');
+  add('focus_depth','integer');set('Parameter description','Focus depth');set('Minimum','0');set('Maximum','5');set('Default','6');
+  await click(card,'Apply');assert.equal(app.calls.length,before);
+  set('Default','0');set('Allowed values','0,2,5');await click(card,'Apply');
+  assert.deepEqual(app.calls.at(-1).body.connections[0].models[0].extensions,[
+    {name:'steady',type:'boolean',default:false,path:'options.steady',description:'Stabilize camera'},
+    {name:'focus_depth',type:'integer',default:0,min:0,max:5,enum:[0,2,5],path:'options.focus_depth',description:'Focus depth'}]);
+});
+test('custom images can use direct results or polling without saving invalid drafts',async()=>{
+  const app=harness((_,body)=>body||cfg),settings=settingsView(app);settings();await tick();const card=editProvider(app,settings);
+  click(card,'Add model');enter(idInput(card()),'custom-paint');enter(selectField(card(),'Protocol'),'custom-image');
+  const toggle=()=>nodes(card(),'checkbox').find(n=>n.props.label==='Poll for results').props;
+  const response=()=>nodes(card(),'textarea').find(n=>n.props['aria-label']==='Response JSON mapping');
+  assert.equal(toggle().checked,false);assert.equal(selectField(card(),'Poll method'),undefined);
+  enter(response(),'{');assert.equal(toggle().disabled,true);const before=app.calls.length;await click(card,'Apply');assert.equal(app.calls.length,before);
+  enter(response(),'{"url":"result.image"}');toggle().onChange(true);enter(selectField(card(),'Poll method'),'POST');
+  assert.equal(dataOf(settings).models[0].imageProtocolConfig.response.url,'result.image');
+  toggle().onChange(false);assert.deepEqual(JSON.parse(response().props.value),{url:'result.image'});
+  toggle().onChange(true);enter(fieldControl(card(),'Poll path'),'/art/{task_id}');await click(card,'Apply');
+  const model=app.calls.at(-1).body.connections[0].models[0];
+  assert.equal(model.imageProtocolConfig.poll.path,'/art/{task_id}');assert.equal(model.capabilities.async,true);
+});
+test('custom video protocol exposes editable submit, poll and JSON mappings',async()=>{
+  const app=harness((_,body)=>body||cfg),settings=settingsView(app);settings();await tick();const card=editProvider(app,settings);
+  click(card,'Add model');enter(idInput(card()),'custom-film');enter(selectField(card(),'Protocol'),'custom');
+  const details=()=>nodes(card(),'details').find(node=>nodes(node,'summary').some(summary=>summary.children[0]==='Custom video protocol'));
+  assert.ok(details());
+  assert.equal(selectField(card(),'Submit method').props.value,'POST');
+  assert.equal(fieldControl(card(),'Poll path').props.value,'/videos/{task_id}');
+  const request=()=>nodes(card(),'textarea').find(node=>node.props['aria-label']==='Request JSON mapping');
+  enter(request(),'{');const before=app.calls.length;
+  enter(selectField(card(),'Poll method'),'POST');
+  assert.equal(request().props.value,'{');await click(card,'Apply');assert.equal(app.calls.length,before);
+  enter(request(),'{"model":"model","content":"content"}');
+  enter(fieldControl(card(),'Poll path'),'/tasks/{task_id}');
+  await click(card,'Apply');
+  const saved=app.calls.at(-1).body.connections[0].models[0];
+  assert.equal(saved.protocol,'custom');assert.equal(saved.videoProtocolConfig.poll.path,'/tasks/{task_id}');
+  assert.equal(saved.videoProtocolConfig.poll.method,'POST');
+  assert.deepEqual(saved.videoProtocolConfig.request,{model:'model',content:'content'});
 });
 test('discovery allows protocol and authentication overrides; preset applies only to newly checked IDs',async()=>{
   const original={id:'known',supportsImages:false,resolutions:[2048],resolutionEnabled:false};

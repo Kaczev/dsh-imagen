@@ -62,6 +62,91 @@ function configured(model) {
 }
 const generationSkill={...skill,content:readFileSync(new URL('../skills/imagen/SKILL.md',import.meta.url),'utf8').split('---\n')[2]};
 
+test('one loaded skill routes by output type and validates the selected branch before submission',async t=>{
+  const calls=[];
+  const f=fixture({definition:generationSkill,provider:async(s,a)=>{calls.push([s.modelId,a.type,a.resolution]);return [ref];}});
+  t.after(()=>f.api.dispose());await f.api.ready;
+  const image=configured({id:'photo',...profileFor('gpt-image-2.6-flare')});
+  const video=configured({id:'clip',...profileFor('','seedance')});
+  f.selections.set('session',{...image,videoSelection:video});f.claim();f.load();
+  const schema=f.definitions.get('imagen_generate').d.parameters,fields=schema.properties??schema;
+  assert.deepEqual(fields.type.enum,['image','gif','svg','video']);
+  assert.equal(fields.resolution.default,undefined);
+  assert.ok(fields.first_frame && fields.last_frame && fields.mask);
+  await assert.rejects(f.run().p,/output type|missing required property "type"/);
+  await assert.rejects(f.run({type:'image',duration:5}).p,/Unsupported/);
+  await assert.rejects(f.run({type:'video',count:2}).p,/Unsupported/);
+  await assert.rejects(f.run({type:'video',resolution:1024}).p,/resolution/);
+  await f.run({type:'video'}).p;await f.run({type:'image'}).p;
+  assert.deepEqual(calls,[['clip','video','720p'],['photo','image',1024]]);
+});
+
+test('same-named model parameters keep branch-specific types, options and defaults',async t=>{
+  const calls=[],check=[];
+  const checkpoints={resume:async()=>{},begin:async(sid,id,s)=>check.push(s.protocol),submitted:async(id,up)=>check.push(up),finish:async()=>check.push('finished')};
+  const f=fixture({definition:generationSkill,checkpoints,provider:async(s,a,o)=>{
+    calls.push([a.type,a.style,a.depth,a.smooth,a.seed]);await o.onSubmitted('job');return [ref];
+  }});
+  t.after(()=>f.api.dispose());await f.api.ready;
+  const image=configured({id:'still',...profileFor('','prediction-image'),extensions:[
+    {name:'style',type:'string',description:'Finish.',enum:['flat','matte'],default:'flat'},
+    {name:'depth',type:'integer',description:'Depth.',min:1,max:3,default:2},
+  ]});
+  const video=configured({id:'movie',...profileFor('','prediction-video'),extensions:[
+    {name:'style',type:'integer',description:'Preset.',enum:[1,2],default:1},
+    {name:'depth',type:'number',description:'Motion depth.',min:0,max:1},
+    {name:'smooth',type:'boolean',description:'Smooth motion.',default:false},
+  ]});
+  f.selections.set('session',{...image,videoSelection:video});f.claim();f.load();
+  const schema=f.definitions.get('imagen_generate').d.parameters,fields=schema.properties??schema;
+  assert.deepEqual(fields.style.oneOf.map(x=>x.type),['string','integer']);
+  assert.equal(fields.style.default,undefined);assert.equal(fields.depth.type,'number');
+  for(const args of [{type:'image',style:1},{type:'video',style:'flat'},{type:'image',smooth:false},
+    {type:'image',depth:1.5},{type:'video',depth:2},{type:'image',undeclared:true}]) await assert.rejects(f.run(args).p);
+  await f.run({type:'image',seed:0}).p;
+  await f.run({type:'video',depth:0.5}).p;
+  assert.deepEqual(calls,[['image','flat',2,undefined,0],['video',1,0.5,false,undefined]]);
+  assert.deepEqual(check,['prediction-image','job','finished','prediction-video','job','finished']);
+});
+
+test('the tool derives shot duration instead of using the model default and checks explicit totals',async t=>{
+  const calls=[],f=fixture({definition:generationSkill,provider:async(s,a)=>{calls.push(a);return [ref];}});
+  t.after(()=>f.api.dispose());await f.api.ready;
+  const profile=profileFor('','prediction-video');
+  Object.assign(profile.capabilities,{maxShots:2,fps:['24','30']});
+  const s=configured({id:'shots',...profile});
+  f.selections.set('session',s);f.claim();f.load();
+  const schema=f.definitions.get('imagen_generate').d.parameters,fields=schema.properties??schema;
+  assert.deepEqual(fields.fps.enum,[24,30]);assert.ok(fields.shots);assert.equal(fields.source_video,undefined);
+  const shots=[{prompt:'A',duration:2},{prompt:'B',duration:4}];
+  for(const args of [{duration:5},{fps:23},{shots:[...shots,shots[0]]},{shots:[{prompt:' ',duration:5}]}]) await assert.rejects(f.run({shots,...args}).p);
+  await f.run({shots,fps:24}).p;
+  assert.equal(calls.length,1);assert.equal(calls[0].duration,6);assert.deepEqual(calls[0].shots,shots);
+});
+
+test('media references use conversation files, bounded DSH filesystem reads and HTTPS without fetching URLs',async t=>{
+  const {resolveFileInputs}=await import('./inputs.mjs');
+  const {MAX_VIDEO_BYTES}=await import('./media.mjs');
+  const video={attachmentId:'sha256:'+'1'.repeat(64),name:'v.mp4',bytes:42,mediaType:'video/mp4'};
+  const session={id:'chat',header:{cwd:tmpdir()},readEvents:async()=>[{type:'user/message',data:{content:[{type:'file',attachment:video}]}}]};
+  const other={...video,attachmentId:'sha256:'+'2'.repeat(64)};
+  const tasks=[{session_id:'other',status:'completed',media:[{file:other}]}];
+  const signal=new AbortController().signal,reads=[];
+  const fs={resolve:async(name,opts)=>{assert.equal(opts.cwd,tmpdir());return {displayPath:name};},stat:async()=>({type:'file'}),
+    readBytes:async(target,abort,limit)=>{assert.equal(abort,signal);reads.push([target.displayPath,limit]);return Buffer.from('sound');}};
+  const resolve=spec=>resolveFileInputs({get:key=>key==='fs'?fs:undefined},session,tasks,spec,signal);
+  t.mock.method(globalThis,'fetch',()=>assert.fail('unexpected remote read'));
+  await assert.rejects(resolve({source_video:other.attachmentId}),/conversation/);
+  await assert.rejects(resolve({reference_audio:['11111111']}),/audio/);
+  await assert.rejects(resolve({videos:['http://example.invalid/v.mp4']}),/HTTPS/);
+  await assert.rejects(resolve({source_video:'https://user@example.invalid/v.mp4'}),/credentials/);
+  const url='https://example.invalid/movie.mp4',spec={source_video:'11111111',videos:['11111111',url],reference_audio:['voice.wav']};
+  await resolve(spec);
+  assert.deepEqual(spec.source_video,video);assert.deepEqual(spec.videos,[video,url]);
+  assert.deepEqual(spec.reference_audio,[{name:'voice.wav',mediaType:'audio/wav',data:Buffer.from('sound')}]);
+  assert.deepEqual(reads,[['voice.wav',MAX_VIDEO_BYTES-video.bytes]]);
+});
+
 test('custom video profile controls schema, reference resolution and the real wire request',async t=>{
   const profile=profileFor('unknown','grok-video');
   Object.assign(profile.capabilities,{maxDuration:30,audio:false});
@@ -81,7 +166,7 @@ test('custom video profile controls schema, reference resolution and the real wi
   f.selections.set('session',s);f.claim();
   assert.equal(f.definitions.size,0);
   const current=f.registeredSkills.get('imagen').d;
-  assert.match(current.content,/same image at both ends/);assert.doesNotMatch(current.content,/Motion review|Local edits/);
+  assert.match(current.content,/match the boundary frames/);assert.doesNotMatch(current.content,/Motion review|Local edits/);
   f.load();const p=f.definitions.get('imagen_generate').d.parameters, fields=p.properties??p;
   for (const key of ['count','type','audio','voices','quality']) assert.equal(fields[key],undefined);
   assert.equal(fields.resolution.default,'1440p');assert.equal(fields.duration.default,30);

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { PROFILES } from '../providers/capabilities.mjs';
 
 const text = z.string().min(1);
 const output = z.enum(['image', 'video']);
@@ -9,6 +10,11 @@ const baseUrl = text.refine(value => {
   return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash;
 });
 
+const lookup=z.object({
+  poll:z.object({method:z.enum(['GET','POST']),path:text.max(256)}),
+  response:z.object({id:text,status:text,url:text,progress:text.optional(),moderated:text.optional(),successValue:text,pendingValues:z.array(text),failedValues:z.array(text)}),
+});
+const imageProtocols=['grok-image','prediction-image','custom-image','unified-image'];
 // Zod objects project only the listed fields. Never persist generation inputs,
 // credentials, or the full model configuration, even in nested objects.
 const checkpoint = z.object({
@@ -16,7 +22,9 @@ const checkpoint = z.object({
   selection: z.object({
     kind: z.literal('api').default('api'),
     modelId: text, connectionId: text, url: baseUrl,
-    protocol: z.enum(['grok-video', 'grok-image']),
+    protocol: z.enum([...imageProtocols,'grok-video','seedance','minimax','happywan','custom','mode-video','prediction-video','unified-video']),
+    routeVariant:z.enum(['ark','minimax']).optional(),
+    videoProtocolConfig:lookup.optional(),imageProtocolConfig:lookup.optional(),
     capabilities: z.object({
       async: z.boolean().optional(), outputTypes: z.array(output).optional(),
       maxCount: z.number().int().positive().optional(),
@@ -41,7 +49,7 @@ export async function openCheckpoints(ctx) {
       if (closed) throw Error('Imagen checkpoints are closed.');
       if (creating.has(id) || jobs.get(id)) throw Error('Imagen task ID already in use.');
       // The Host validates when opening, not on put. Project before writing.
-      const type = selection.protocol === 'grok-video' ? 'video' : 'image';
+      const type = imageProtocols.includes(selection.protocol) ? 'image' : 'video';
       if (spec.type !== undefined && spec.type !== type) throw Error('Wrong output type for Imagen checkpoint.');
       const row = checkpoint.parse({sid, selection, spec:{type, count:spec.count ?? 1}});
       creating.add(id);
@@ -88,6 +96,9 @@ export async function openCheckpoints(ctx) {
         let accepted = false;
         try {
           const {selection, spec, requestId} = structuredClone(row);
+          // Supply inert submit defaults for mapping validation only on resume.
+          if(selection.videoProtocolConfig)selection.videoProtocolConfig={...PROFILES.custom.videoProtocolConfig,...selection.videoProtocolConfig};
+          if(selection.imageProtocolConfig)selection.imageProtocolConfig={...PROFILES.customImage.imageProtocolConfig,...selection.imageProtocolConfig};
           selection.name = selection.modelId;
           accepted = await callback(id, selection, spec, requestId) !== false;
         } catch (error) { failure ??= error; }

@@ -30,12 +30,66 @@ test('all profiles survive schema validation and a round trip, including legacy 
     const fields=mediaParameters(model);
     assert.equal(model.protocol,rows[id].protocol??'openai');
     assert.equal(model.legacy,id==='legacy');
-    if (id==='video') assert.ok(!fields.count && !fields.type && fields.keyframes);
+    if (model.outputTypes.includes('video')) {
+      assert.ok(!fields.count && !fields.type);
+      assert.equal(!!fields.keyframes,id==='video');
+      assert.equal(prepareMedia(model,{prompt:'test'},fields).type,'video');
+    }
     else assert.equal(prepareMedia(model,{prompt:'test'},fields).count,id==='legacy'?2:1);
     if (typeof Config==='function') {
       const {defineTool}=await import('@deepseek-ai/dsh-tools');
       defineTool({name:'imagen_probe',description:'Probe',parameters:fields,output:{schema:{type:'json'},render(){return [];}},execute:async()=>({})});
     }
+  }
+});
+
+test('copies keep media intent and typed fields across hosts, but never copy upload consent',async()=>{
+  const preset={...profileFor('minimax-h3-time'),extensions:[{name:'motion_scale',description:'Motion intensity.',type:'number',path:'controls.motion',min:0,max:1,default:0}]};
+  const start=raw=>validateConfig(typeof Config==='function'?Config(structuredClone(raw)).get():raw);
+  const input={mediaPresets:[{...preset,name:'Clip',allowPublicUploads:true}],connections:['one','two'].map(id=>({id,name:id,url:`https://${id}.invalid/v1`,allowPublicUploads:id==='one',models:[{id:'alias',...preset}]}))};
+  const saved=start(input);assert.deepEqual(start(saved),saved);
+  assert.equal(saved.mediaPresets[0].allowPublicUploads,undefined);
+  for(const id of ['one','two']){
+    const s=createConfiguration({}, {...saved,lastSelection:{id:`api:${id}:alias`}}).getSelection('s');
+    assert.equal(!!s.allowPublicUploads,id==='one');assert.equal(s.protocol,'mode-video');
+    const fields=mediaParameters(s);assert.ok(fields.images&&fields.first_frame&&fields.last_frame&&!fields.mode);
+    assert.equal(prepareMedia(s,{prompt:'hello'},fields).motion_scale,0);
+    assert.throws(()=>prepareMedia(s,{prompt:'hello',motion_scale:2},fields));
+  }
+});
+
+test('a copied prediction edit preset keeps inline encoding with an unrelated ID',async()=>{
+  const {jsonImageRequest,imageProtocol}=await import('../providers/image-protocols.mjs');
+  const s={...normalizeProfile(profileFor('xai/grok-imagine-image/edit')),modelId:'other'};
+  const spec={type:'image',prompt:'edit',images:['one'],count:1};
+  const {body}=await jsonImageRequest(s,spec,imageProtocol(s),async()=>({data:Buffer.from('i'),mediaType:'image/png'}),assert.fail);
+  assert.deepEqual(body.image_urls,['data:image/png;base64,aQ==']);
+  await assert.rejects(jsonImageRequest(s,{...spec,images:[]},imageProtocol(s),assert.fail,assert.fail),/requires/);
+});
+
+test('image and video choices persist independently and migrate video-only sessions',async()=>{
+  const models=[{id:'photo',...PROFILES.gpt,showResolution:true},{id:'clip',...PROFILES.seedance,showResolution:true}];
+  let stored=validateConfig({connections:[{id:'one',name:'One',url:'https://one.invalid/v1',models}],lastSelection:{id:'api:one:clip',resolution:'1080p'}});
+  const ctx={fiber:{entry:'imagen'},get:()=>({edit:async(_,update)=>{stored=update(stored);}})};
+  const start=()=>createConfiguration(ctx,validateConfig(stored));
+  const state=start();
+  assert.equal(state.selection('sid').image.id,'off');
+  assert.equal(state.getSelection('sid').resolution,'1080p');
+  await state.setSelection('sid','api:one:photo',1536,'image');
+  await state.setSelection('sid','api:one:clip','720p','video');
+  const both=start().getSelection('new');
+  assert.equal(both.resolution,1536);assert.equal(both.videoSelection.resolution,'720p');
+  await assert.rejects(state.setSelection('sid','api:one:clip','720p','image'),/slot/);
+  await state.setSelection('sid','off',undefined,'image');
+  assert.equal(start().getSelection('new').modelId,'clip');
+  await state.setSelection('sid','off',undefined,'video');
+  assert.equal(start().getSelection('new'),undefined);
+});
+
+test('custom video configuration validates paths and overlapping or unsafe mappings',()=>{
+  for (const mutate of [m=>m.submit.path='//other.invalid/jobs',m=>m.poll.path='/tasks',m=>m.request.prompt='model.text',m=>m.response.url='__proto__.url',m=>m.response.failedValues=['DONE']]) {
+    const row=structuredClone(PROFILES.custom);mutate(row.videoProtocolConfig);
+    assert.throws(()=>normalizeProfile(row));
   }
 });
 

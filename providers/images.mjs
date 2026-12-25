@@ -3,6 +3,7 @@ import { MAX_GIF_BYTES, readBoundedBytes } from '../host/animation.mjs';
 import { MAX_IMAGE_BYTES, MAX_SVG_BYTES } from '../host/media.mjs';
 import { collectOutputs, providerIssue, readOutputs } from './outputs.mjs';
 import { geminiRequest, geminiOutputs } from './gemini.mjs';
+import { imageProtocol, jsonImageRequest, mappedImageOutputs, uploadPredictionMedia } from './image-protocols.mjs';
 
 export function auth(key, mode) {
   if (!key) return {};
@@ -39,6 +40,9 @@ function checkOptions(s, a) {
     }
     for (const key of ['mask','markup','compression']) {
       if (a[key] !== undefined && !caps[key]) throw Error(`Unsupported ${key}.`);
+    }
+    for (const [key,option] of [['seed','seed'],['strength','strength'],['negative_prompt','negativePrompt']]) {
+      if (a[key] !== undefined && !caps[option]) throw Error(`Unsupported ${key}.`);
     }
     if (a.frame_count !== undefined && !caps.maxFrames || a.frame_duration !== undefined && !caps.maxFrameDuration) throw Error('Unsupported frame settings.');
   }
@@ -151,20 +155,20 @@ function uncertainSubmission(reason) {
   return Error(`${reason} Image submission status unknown. Check the provider before resubmitting.`);
 }
 
-function validateRequestId(id) {
-  if (typeof id !== 'string' || ['', '.', '..'].includes(id.trim()) || id.length > 512 || /[\x00-\x1f\x7f]/.test(id)) throw Error('Invalid Grok image request ID.');
+function validateRequestId(id, mapped) {
+  if (typeof id !== 'string' || ['', '.', '..'].includes(id.trim()) || id.length > 512 || /[\x00-\x1f\x7f]/.test(id)) throw Error(mapped ? 'Invalid image request ID.' : 'Invalid Grok image request ID.');
 }
 
-async function poll(id, {signal,onProgress,pollMs=1000}, request) {
-  validateRequestId(id);
-  const path = `/images/${encodeURIComponent(id)}`;
+async function poll(id, {signal,onProgress,pollMs=1000}, request, route) {
+  validateRequestId(id,route);
+  const path = (route?.path ?? '/images/{task_id}').replace('{task_id}',encodeURIComponent(id));
   const deadline = Date.now() + 30 * 60_000;
   let failures = 0;
   for (let ms = pollMs; Date.now() < deadline; ms = Math.min(ms * 1.5, 5000)) {
     signal?.throwIfAborted();
     let result;
     try {
-      result = await request(path);
+      result = await request(path,undefined,route?.method);
       failures = 0;
     } catch (error) {
       signal?.throwIfAborted();
@@ -207,8 +211,9 @@ export async function generateImages(s, args, options, attachments, {apiRequest,
   const {protocol = 'openai', apiKey} = s;
   const a = {...args, images:args.images ?? [], count:args.count ?? 1, type:args.type ?? 'image'};
   const gemini = protocol === 'gemini', grok = protocol === 'grok-image';
-  if (!gemini && !grok && protocol !== 'openai') throw Error('Unsupported image protocol.');
-  if (resume !== undefined && !grok) throw Error('This image provider does not support resuming a job.');
+  const mapped = imageProtocol(s);
+  if (!gemini && !grok && !mapped && protocol !== 'openai') throw Error('Unsupported image protocol.');
+  if (resume !== undefined && !grok && !mapped?.poll) throw Error('This image provider does not support resuming a job.');
   signal?.throwIfAborted();
   checkOptions(s, a);
   const gif = a.type === 'gif', svg = a.type === 'svg';
@@ -224,29 +229,34 @@ export async function generateImages(s, args, options, attachments, {apiRequest,
     if (image.mediaType === 'image/gif') throw Error('Use still images as input.');
     return {...image, name:ref.name};
   };
-  const request = (path, body) => {
+  const upload = input => uploadPredictionMedia(s,input,signal,auth(apiKey,s.auth));
+  const request = (path, body, method = body ? 'POST' : 'GET') => {
     const headers = auth(apiKey, s.auth);
-    const timeout = AbortSignal.timeout(!body || grok && s.capabilities?.async ? 90_000 : 15 * 60_000);
+    const timeout = AbortSignal.timeout(!body || mapped?.poll || grok && s.capabilities?.async ? 90_000 : 15 * 60_000);
     const bounded = !s.protocol && signal ? signal : signal ? AbortSignal.any([signal,timeout]) : timeout;
-    const init = {headers, signal:bounded, method:body ? 'POST' : 'GET'};
+    const init = {headers, signal:bounded, method};
     if (body instanceof FormData) init.body = body;
     else if (body) {
       headers['Content-Type'] = 'application/json';
       init.body = JSON.stringify(body);
+      if (protocol === 'unified-image' && Buffer.byteLength(init.body) > 10*1024*1024) throw Error('Unified image request exceeds 10 MiB.');
     }
+    const extract = gemini ? payload => geminiOutputs(payload, a, apiKey)
+      : mapped?.response ? payload => mappedImageOutputs(mapped,payload,apiKey,!!body) : undefined;
     return apiRequest(s.url, path, init, (response, route) => readOutputs(response, route,
-      {signal:bounded, apiKey, count:a.count, maxBytes, protocol, extract:gemini ? payload => geminiOutputs(payload, a, apiKey) : undefined}), protocol);
+      {signal:bounded, apiKey, count:a.count, maxBytes, protocol, extract}), protocol);
   };
   let result, size, id = resume;
   if (resume === undefined) {
-    const spec = gemini ? await geminiRequest(s, a, read) : grok ? await grokRequest(s, a, read) : await openaiRequest(s, a, read, pixels);
+    const spec = mapped ? await jsonImageRequest(s,a,mapped,read,upload)
+      : gemini ? await geminiRequest(s, a, read) : grok ? await grokRequest(s, a, read) : await openaiRequest(s, a, read, pixels);
     size = spec.size;
     const path = spec.path ?? (a.images.length ? '/images/edits' : '/images/generations');
     signal?.throwIfAborted();
-    try { result = await request(path, spec.body); }
+    try { result = await request(path, spec.body, spec.method); }
     catch (error) {
       signal?.throwIfAborted();
-      if (grok) {
+      if (grok || mapped) {
         // Transport errors may contain signed URLs. Only forward sanitized response diagnostics.
         if (error.name === 'TimeoutError') throw uncertainSubmission('Image submission timed out.');
         if (error instanceof TypeError) throw uncertainSubmission('Network error while submitting the image request.');
@@ -257,11 +267,11 @@ export async function generateImages(s, args, options, attachments, {apiRequest,
     if (result.pending) {
       id = result.requestId;
       if (!id) throw uncertainSubmission('The provider returned no request ID.');
-      validateRequestId(id);
+      validateRequestId(id,mapped);
       await onSubmitted?.(id);
     }
   }
-  if (id !== undefined) result = await poll(id, options, request);
+  if (id !== undefined) result = await poll(id, options, request, mapped?.poll);
   const count = a.task === 'upscale' ? a.images.length : a.count;
   const outputs = collectOutputs({attachments, signal, count, size, gif, apiKey});
   outputs.report(result.issue);

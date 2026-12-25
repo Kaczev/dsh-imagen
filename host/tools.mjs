@@ -10,6 +10,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import { sampleAnimation } from './animation.mjs';
 import { sampleVideo } from './media.mjs';
 import { mediaParameters, prepareMedia, resolveMediaInputs } from './parameters.mjs';
+import { resolveFileInputs } from './inputs.mjs';
 import { readActivations } from './activation.mjs';
 import { createTaskStore, findTask, projectTask } from './tasks.mjs';
 import { imageReferences } from './references.mjs';
@@ -109,8 +110,38 @@ function parameters(s, activeTrigger) {
   };
 }
 
+function combinedFields(image,video,types) {
+  const fields={type:{type:'string',enum:[...types,'video'],required:true,description:'Output type.'}};
+  for (const key of new Set([...Object.keys(image),...Object.keys(video)])) {
+    if (key==='type') continue;
+    const a=image[key],b=video[key];
+    const {required,default:value,...field}=a??b;
+    if (a?.required && b?.required) field.required=true;
+    if (value!==undefined && a?.default===b?.default) field.default=value;
+    if (a && b && (a.oneOf||b.oneOf||a.type!==b.type||a.enum||b.enum)) {
+      const variants=new Map();
+      for (const option of [...(a.oneOf??[a]),...(b.oneOf??[b])]) {
+        const {type,enum:values}=option,prev=variants.get(type);
+        variants.set(type,{type,...(values&&(!prev||prev.enum)&&{enum:[...new Set([...(prev?.enum??[]),...values])]})});
+      }
+      delete field.type;delete field.enum;delete field.oneOf;
+      if (variants.has('number')&&variants.has('integer')) {
+        const number=variants.get('number'),integer=variants.get('integer');
+        variants.set('number',{type:'number',...(number.enum&&integer.enum&&{enum:[...new Set([...number.enum,...integer.enum])]})});
+        variants.delete('integer');
+      }
+      Object.assign(field,variants.size===1?[...variants.values()][0]:{oneOf:[...variants.values()]});
+      if (key==='resolution') field.description=`${a.description} Video: ${b.enum?.join(', ')??'resolution tier'}.`;
+    }
+    if (a && b && key!=='resolution' && a.description!==b.description) field.description=`Image: ${a.description} Video: ${b.description}`;
+    fields[key]=field;
+  }
+  return fields;
+}
+
 function generationAction(selection) {
   const outputs = outputTypes(selection);
+  if (outputs.includes('video') && selection.capabilities?.sourceVideo) return 'generate or edit videos';
   if (outputs.includes('video')) return selection.supportsImages || selection.capabilities?.firstFrame ? 'generate videos from text or images' : 'generate videos from text';
   if (outputs.includes('svg')) {
     const kinds = outputs.map(type=>({image:'images',gif:'animated GIFs',svg:'SVGs'})[type]);
@@ -123,15 +154,21 @@ function generationAction(selection) {
 }
 
 function skillFor(base, selection, canInspectMotion) {
+  if (selection.videoSelection && selection.noWorkflow) return skillFor(base,selection.videoSelection,canInspectMotion);
   const action = selection.noWorkflow ? 'access previous image tasks' : generationAction(selection);
-  const description = `Load to ${action}.`;
+  const editVideo=selection.videoSelection?.capabilities?.sourceVideo;
+  const description = editVideo && action==='generate or edit images' ? 'Load to generate or edit images and videos.'
+    : `Load to ${action}${selection.videoSelection?(editVideo?' or generate or edit videos':' or generate videos'):''}.`;
   if (selection.noWorkflow) return {...base, description, content:NO_WORKFLOW};
   const c=selection.capabilities??{}, video=outputTypes(selection).includes('video');
   const prompt = selection.supportsPrompt !== false && !video, images = selection.supportsImages && !video;
+  const vc=selection.videoSelection?.capabilities??(video?c:{});
   const enabled = {prompt,images,edit:prompt && images,local:c.mask||c.markup,alpha:c.mask&&selection.protocol==='openai',binary:c.mask&&selection.protocol==='gemini',markup:c.markup,
-    video:video && (c.firstFrame||c.maxImages),first:c.firstFrame,reference:video && c.maxImages,loop:c.firstFrame&&c.lastFrame,
-    motion:canInspectMotion && (video || outputTypes(selection).includes('gif'))};
-  const content = !prompt && !images && !video ? 'The selected workflow runs without a text prompt.' : base.content
+    video:vc.firstFrame||vc.maxImages||vc.maxShots||vc.maxKeyframes,first:vc.firstFrame&&!vc.maxImages,reference:vc.maxImages&&!vc.firstFrame,
+    roles:vc.maxImages&&vc.firstFrame,loop:vc.firstFrame&&vc.lastFrame,transition:vc.maxKeyframes||vc.firstFrame&&vc.lastFrame,
+    transfer:vc.maxVideos&&vc.maxImages,shots:vc.maxShots,
+    motion:canInspectMotion && (video || selection.videoSelection || outputTypes(selection).includes('gif'))};
+  const content = !prompt && !images && !video && !selection.videoSelection ? 'The selected workflow runs without a text prompt.' : base.content
     .replace(/^<!-- (\w+) -->(.*)$/gm, (_, key, line) => enabled[key] ? line : '')
     .replace(/\n{3,}/g, '\n\n').trimEnd();
   return {...base, description, content};
@@ -311,7 +348,7 @@ export function installTools(ctx,{getSelection,workflowHasActiveTrigger=()=>fals
   }
   function start(agent,id,s,spec,detached,resume) {
     const sid=sessionId(agent),controller=new AbortController();
-    const durable=checkpoints && (s.protocol==='grok-video' || s.protocol==='grok-image' && s.capabilities?.async);
+    const durable=checkpoints && (spec.type==='video' || ['grok-image','custom-image','prediction-image','unified-image'].includes(s.protocol) && s.capabilities?.async);
     const job={sid,controller,detached};
     store.create(sid,{task_id:id,status:'running',output_type:spec.type??'image',model:s.name,prompt:spec.prompt,count:spec.count??1,images:[]});
     running.set(id,job);
@@ -357,18 +394,25 @@ export function installTools(ctx,{getSelection,workflowHasActiveTrigger=()=>fals
       await checkpoints.finish(id);
     });
   }
-  const makeTool=(s,fields,admitted)=>defineWithOptionalStrings({
-    name:'imagen_generate',description:'Generate with the selected model or workflow. Wait for the completion notice if the task continues in the background.'+
-      (s.capabilities && (fields.images||fields.first_frame||fields.last_frame||fields.keyframes)?' Refer to images by local path, attachment ID or unique SHA-256 prefix (8+ hex digits).':''),parameters:fields,output,presentResult,
-    presentCall:args=>({card:'generic',title:({gif:'Generate GIF',video:'Generate video',svg:'Generate SVG'})[args.type??outputTypes(s)[0]]??'Generate images',rawInput:args.prompt}),
+  const makeTool=(primary,schema,admitted,targets)=>defineWithOptionalStrings({
+    name:'imagen_generate',description:'Generate or edit media with the selected model. If the task runs in the background, wait for its completion notice.'+
+      ((primary.capabilities||targets) && (schema.images||schema.first_frame||schema.last_frame||schema.keyframes||schema.videos||schema.source_video||schema.reference_audio)?' Use local paths, attachment IDs or unique SHA-256 prefixes (8+ hex digits).':'')+
+      (schema.videos||schema.source_video||schema.reference_audio?' Video and audio files also accept HTTPS URLs.':''),parameters:schema,output,presentResult,
+    presentCall:args=>({card:'generic',title:({gif:'Generate GIF',video:'Generate video',svg:'Generate SVG'})[args.type??outputTypes(primary)[0]]??'Generate images',rawInput:args.prompt}),
     async execute(args,exec) {
       const {agent, signal} = exec;
+      const {s,fields}=targets?.[args.type==='video'?'video':'image']??{s:primary,fields:schema};
+      if (targets && !outputTypes(s).includes(args.type)) throw Error('Choose an enabled output type.');
+      if (targets && !fields.type) {const {type,...rest}=args;args=rest;}
       assertSelection(s, agent, admitted);
       if ((fields.prompt?.required && (typeof args.prompt !== 'string' || !args.prompt.trim())) || Object.keys(args).some(k=>!Object.hasOwn(fields,k))) throw Error('Unsupported or empty image request.');
       signal.throwIfAborted();
       let spec;
       if (s.capabilities) {
         spec=prepareMedia(s,args,fields);
+        if (spec.videos?.length||spec.reference_audio?.length||spec.source_video!==undefined) {
+          await resolveFileInputs(ctx,agent.session,store.list(sessionId(agent)),spec,signal);
+        }
         await resolveMediaInputs(spec,values=>inputs(ctx,agent,values,store,signal));
       } else {
         if (Object.hasOwn(args, 'resolution') && (!Number.isSafeInteger(args.resolution) || args.resolution <= 0)) throw Error('Resolution must be a positive integer.');
@@ -419,9 +463,17 @@ export function installTools(ctx,{getSelection,workflowHasActiveTrigger=()=>fals
     const scope = agent.ctx.tools;
     const activeTrigger = selection.kind === 'comfy' && workflowHasActiveTrigger(selection);
     registration.off.push(scope.register(makeTaskTool(admitted), {when}));
-    if (selection.noWorkflow) return;
-    const fields = parameters(selection, activeTrigger);
-    registration.off.push(scope.register(makeTool(selection, fields, admitted), {when}));
+    if (selection.noWorkflow && !selection.videoSelection) return;
+    const {videoSelection,...image}=selection;
+    const primary=selection.noWorkflow?videoSelection:image;
+    const fields=parameters(primary,activeTrigger);
+    let schema=fields,targets;
+    if (videoSelection&&!selection.noWorkflow) {
+      const videoFields=parameters(videoSelection,false);
+      targets={image:{s:image,fields},video:{s:videoSelection,fields:videoFields}};
+      schema=combinedFields(fields,videoFields,outputTypes(image));
+    }
+    registration.off.push(scope.register(makeTool(primary,schema,admitted,targets), {when}));
   }
   function loaded(agent, registry) {
     const current = registry.get(agent);

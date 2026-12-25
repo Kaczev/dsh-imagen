@@ -1,9 +1,9 @@
 window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
   const R=require('react'), h=R.createElement, {createPortal}=require('react-dom');
   const pkg='@kaczev/dsh-imagen', base='./api/imagen/';
-  const {PROFILES,profileFor,resolveProfile,normalizeProfile,defaultResolution,defaultRatio}=(()=>{
+  const {PROFILES,profileFor,profileFromCatalog,resolveProfile,normalizeProfile,defaultResolution,defaultRatio}=(()=>{
     // @include providers/capabilities.mjs
-    return {PROFILES,profileFor,resolveProfile,normalizeProfile,defaultResolution,defaultRatio};
+    return {PROFILES,profileFor,profileFromCatalog,resolveProfile,normalizeProfile,defaultResolution,defaultRatio};
   })();
   const css=`
     .imn,.imn-menu,.imn-composer{color:var(--dsw-alias-label-primary);font:inherit;min-width:0}
@@ -46,10 +46,14 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
   const button=(label,click,disabled=false,className='')=>h('button',{type:'button',className,disabled,onClick:click},label);
   const field=(label,value,change,props={})=>h('label',{className:'imn-field'},label,h('input',{className:'imn-input',type:'text',value:value??'',onChange:e=>change(e.target.value),...props}));
   const check=(label,checked,change,disabled=false)=>h('label',{key:label,className:'imn-check'},h('input',{type:'checkbox',checked,disabled,onChange:e=>change(e.target.checked)}),label);
-  // Lucide image, check, chevron-* (ISC). Glyphs inherit the DSH trigger color.
+  // Lucide image, video, check, chevron-* (ISC). Glyphs inherit the DSH trigger color.
   function glyph(name,size=16,className){
     const paths={'image-off':'m2 2 20 20M10.41 10.41a2 2 0 1 1-2.83-2.83m5.92 5.92L6 21m12-9 3 3M3.59 3.59A2 2 0 0 0 3 5v14a2 2 0 0 0 2 2h14c.55 0 1.052-.22 1.41-.59M21 15V5a2 2 0 0 0-2-2H9',check:'M20 6L9 17l-5-5',down:'m6 9 6 6 6-6',right:'m9 18 6-6-6-6',left:'m15 18-6-6 6-6'};
-    return h('svg',{className,width:size,height:size,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',strokeWidth:2,strokeLinecap:'round',strokeLinejoin:'round','aria-hidden':true},name==='image'?h('g',null,h('rect',{x:3,y:3,width:18,height:18,rx:2}),h('circle',{cx:9,cy:9,r:2}),h('path',{d:'m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21'})):h('path',{d:paths[name]}));
+    paths['video-off']='M10.66 6H14a2 2 0 0 1 2 2v2.5l5.248-3.062A.5.5 0 0 1 22 7.87v8.196M16 16a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h2M2 2l20 20';
+    const svg=(...children)=>h('svg',{className,width:size,height:size,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',strokeWidth:2,strokeLinecap:'round',strokeLinejoin:'round','aria-hidden':true},...children);
+    if(name==='video')return svg(h('rect',{x:2,y:6,width:14,height:12,rx:2}),h('path',{d:'m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5'}));
+    if(name==='image')return svg(h('rect',{x:3,y:3,width:18,height:18,rx:2}),h('circle',{cx:9,cy:9,r:2}),h('path',{d:'m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21'}));
+    return svg(h('path',{d:paths[name]}));
   }
   return {inject:['slots','locale'],apply(ctx){
     const t=(zh,en)=>ctx.locale.resolveText({zh,en});
@@ -107,10 +111,25 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
       }, [sessionId]);
       const state = snapshot?.sessionId === sessionId ? snapshot : null;
       const catalog = state?.catalog;
-      const models = catalog?.options.map(option => option.custom ? {...option, name:t('自定义工作流','Custom workflow')} : option);
-      return h(R.Fragment, null, sheet(), h(ModelSelect, {sessionId, models,
-        selected:catalog && {id:catalog.id || 'off', resolution:catalog.resolution || ''},
-        loading:state?.loading ?? !state, error:state?.error, onRetry:() => synchronize(), onSelect:synchronize, onOpen:() => synchronize(undefined,true)}));
+      // Newer hosts keep independent image/video catalogs while older hosts
+      // expose one flat options array. Keep both shapes here so the picker can
+      // be upgraded without making an existing session lose its selection.
+      const slotCatalog = slot => Array.isArray(catalog?.[slot]) ? {options:catalog[slot]} : catalog?.[slot] && typeof catalog[slot] === 'object' ? catalog[slot] : null;
+      const slotOptions = slot => slotCatalog(slot)?.options ?? catalog?.options ?? [];
+      const modelsFor = slot => slotOptions(slot).map(option => option.custom ? {...option, name:t('自定义工作流','Custom workflow')} : option);
+      const legacy = catalog && !catalog.image && !catalog.video ? {id:catalog.id || 'off',resolution:catalog.resolution || ''} : null;
+      const selection = slot => {
+        const scoped=slotCatalog(slot), selected=scoped?.selection ?? scoped;
+        return scoped ? {id:selected.id || 'off',resolution:selected.resolution || ''} : catalog?.[slot] ?? (slot === 'image' ? legacy : null);
+      };
+      const select = slot => choice => synchronize({...choice,slot});
+      return h(R.Fragment, null, sheet(),
+        h(ModelSelect, {sessionId, models:modelsFor('image'), mediaType:'image',
+          selected:selection('image'), loading:state?.loading ?? !state, error:state?.error,
+          onRetry:() => synchronize(), onSelect:select('image'), onOpen:() => synchronize(undefined,true)}),
+        h(ModelSelect, {sessionId, models:modelsFor('video'), mediaType:'video',
+          selected:selection('video'), loading:state?.loading ?? !state, error:state?.error,
+          onRetry:() => synchronize(), onSelect:select('video'), onOpen:() => synchronize(undefined,true)}));
     }
     function providerHeader({name, custom, credential, pendingApproval, editing, toggle, remove, notice}) {
       const edit=t('编辑','Edit');
@@ -365,7 +384,7 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
         if(error||c.clearKey||actions.blocked||!target)return;
         work(true);fail('');try{
           const data=await request('models',post({id:c.id,url:c.url,protocol,auth,configRevision:revision,useSavedKey:reuse,...c.apiKey?{apiKey:c.apiKey.trim()}:{}}));
-          const candidates=data.models.map(id=>({id}));
+          const candidates=data.models.map(id=>({id,record:data.catalog?.[id]}));
           if(candidates.length)setCatalog({...makePicker(candidates),url:c.url,protocol,auth,revision});
           else fail(t('提供商没有返回模型。可手动添加。','The provider listed no models. Add them by hand.'));
         }catch(e){fail(e.message);}finally{work(false);}
@@ -382,7 +401,9 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
         update({models:c.models.map(model=>model===row?next:model)});
       }
       const media={c,protocol,presets,connections,savePresets,dialog,openDialog,update};
-      const proposed=catalog?pickerState(catalog,c.models,({id})=>newModel(id,protocol,chosenPreset(media,catalog.preset))):null;
+      const proposed=catalog?pickerState(catalog,c.models,({id,record})=>newModel(id,protocol,chosenPreset(media,catalog.preset),record)):null;
+      const uploads=t('允许上传素材并生成公网链接','Allow uploads to public URLs');
+      const uploadHelp=t('仅在接口要求时，把本地素材上传到此服务商。任何拿到链接的人都可能查看素材。更改地址后需重新开启。','Upload local media to this provider only when required. Anyone with the link may view it. Changing the URL resets this permission.');
       const fold=(label,open,change)=>h('button',{type:'button',className:ms('foldToggle'),'aria-expanded':open,onClick:()=>change(!open)},label,h(open?ui.IconChevronDownOutlineRegular:ui.IconChevronRightOutlineRegular,{size:14}));
       function submit(event){
         if(error)return focusInvalid(event,editor);
@@ -409,12 +430,13 @@ window.__ModuleLoader__.load({id:'@kaczev/dsh-imagen',factory(require){
               dialog&&presetDialog(media))),
           h('section',{className:ms('modelCatalog')},h('div',{className:ms('modelListHead')},fold(t('高级设置','Advanced settings'),advanced,setAdvanced)),
             advanced&&h(R.Fragment,null,field(t('提供商显示名称','Provider display name'),c.name,name=>update({name})),
-              field(t('API 基础地址（按服务商要求填写 /v1）','API base URL (include /v1 if required)'),c.url,url=>update({url}),{placeholder:'https://api.example.com/v1','aria-invalid':!!urlError}),
+              field(t('API 基础地址（按服务商要求填写 /v1）','API base URL (include /v1 if required)'),c.url,url=>update({url,...c.allowPublicUploads&&url!==c.url&&{allowPublicUploads:false}}),{placeholder:'https://api.example.com/v1','aria-invalid':!!urlError}),
               urlError&&h('p',{className:ms('error')},urlError),
               h('div',{className:ms('mediaGrid')},
                 mediaSelect(t('默认协议','Default protocol'),protocol,protocolOptions,protocol=>update({protocol})),
                 mediaSelect(t('鉴权方式','Authentication'),auth,authOptions,auth=>update({auth}))),
-              h('p',{className:ms('modelHint')},t('此连接的所有模型共用一种鉴权方式。除非服务商要求使用 x-goog-api-key，否则保留 Bearer。','All models on this connection share one authentication method. Keep Bearer unless your provider requires x-goog-api-key.')))),
+              h('div',{className:ms('modelReasoningHead')},h('span',{className:ms('modelFieldLabel','modelReasoningLabel')},uploads,mediaHelp(uploadHelp)),
+                h(ui.Switch,{label:uploads,checked:!!c.allowPublicUploads,disabled:!target,onChange:allowPublicUploads=>update({allowPublicUploads})})))),
           editorFooter({...actions,submit,hint})));
     }
     function Settings(){

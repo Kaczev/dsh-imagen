@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { openCheckpoints } from './checkpoints.mjs';
+import { PROFILES } from '../providers/capabilities.mjs';
+import { imageProtocol } from '../providers/image-protocols.mjs';
 
 // Match the Host boundary: writes are queued without parsing; each open reads
 // JSON and validates the stored records against the declared table schema.
@@ -84,6 +86,24 @@ test('only the lookup snapshot is persisted and resumed, once per owning session
   await reopened.resume('a', (...args) => calls.push(args));
   assert.deepEqual(calls[1], ['one', {...video, name:video.modelId}, clip, 'request-a']);
   await reopened.close();
+});
+
+test('custom image recovery keeps the original lookup but no upload grant or submission fields',async()=>{
+  const {open,disk}=fixture(),jobs=await open();
+  const poll={method:'POST',path:'/jobs/{task_id}'},response={...PROFILES.custom.videoProtocolConfig.response,url:'output.0'};
+  const selection={...image,protocol:'custom-image',allowPublicUploads:true,imageProtocolConfig:{poll,response,submit:{method:'POST',path:'/private'},request:{prompt:'private'}}};
+  await jobs.begin('s','edit',selection,pictures);
+  await jobs.submitted('edit','upstream');
+  await jobs.close();
+  assert.doesNotMatch(disk.get('edit'),/private|allowPublicUploads|submit/);
+  const next=await open(),seen=[];
+  await next.resume('s',(id,s,spec,request)=>{
+    const mapping=imageProtocol(s);
+    assert.deepEqual(mapping.poll,poll);assert.deepEqual(mapping.response,response);
+    seen.push([id,spec,request]);
+  });
+  assert.deepEqual(seen,[['edit',pictures,'upstream']]);
+  await next.close();
 });
 
 test('interruption without an acknowledgement yields unknown status, never a request to resubmit', async () => {

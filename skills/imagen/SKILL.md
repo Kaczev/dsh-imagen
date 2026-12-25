@@ -26,9 +26,16 @@ description: Load to generate or edit images, animated GIFs, SVGs or videos.
 <!-- video --># Video references
 
 <!-- first -->To animate a still, pin it as the first frame.
-<!-- reference -->To reuse its subject in a new shot, supply it as a reference instead.
+<!-- reference -->Use reference images for appearance and composition.
+<!-- roles -->Use reference images for appearance and composition. Pin the first frame only when the opening must match it.
 
-<!-- loop -->For a loop based on a still, pin the same image at both ends. Plan the motion to return to the starting pose and direction.
+<!-- transition -->For a continuous transition, keep subject identity, spatial relationships and camera direction consistent across keyframes.
+
+<!-- loop -->For a seamless loop, match the boundary frames and preserve motion direction and speed across the cut.
+
+<!-- transfer -->When transferring motion, separate the subject’s appearance from the movement reference.
+
+<!-- shots -->For multi-shot sequences, carry forward the details that must stay consistent and describe what changes in each shot.
 
 <!-- motion --># Motion review
 
