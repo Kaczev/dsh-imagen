@@ -3,6 +3,7 @@ import test from 'node:test';
 import sharp from 'sharp';
 import { generate, listModels } from './generate.mjs';
 import { profileFor } from './capabilities.mjs';
+import { readOutputs } from './outputs.mjs';
 
 const url = 'https://gateway.invalid/v1', apiKey = 'test-private-key';
 const flare = 'gpt-image-2.6-flare', sunburst = 'gpt-image-2.6-sunburst';
@@ -20,6 +21,17 @@ const mockAttachments = () => ({
   readImage:async ref => ref,
   saveImages:async inputs => inputs.map(input => ({...input, bytes:input.data.length})),
   saveFile:async input => ({...input, bytes:input.data.length}),
+});
+
+test('image response diagnostics distinguish oversized bodies from stream interruptions and provider errors', async () => {
+  const interrupted = new ReadableStream({start(controller){controller.error(new TypeError('terminated'));}});
+  await assert.rejects(readOutputs(new Response(interrupted),'/images/generations',{maxBytes:8,protocol:'openai',count:1}),/Provider response stream could not be read/);
+  await assert.rejects(readOutputs(new Response(new Uint8Array([1,2])), '/images/generations',{maxBytes:1,protocol:'openai',count:1}),/Provider response exceeds the 1 byte limit/);
+  await assert.rejects(readOutputs(Response.json({error:{code:'image_size_mismatch',message:'Service temporarily unavailable'}}),'/images/generations',{maxBytes:128,protocol:'openai',count:1}), error => {
+    assert.match(error.message,/Provider: image_size_mismatch: Service temporarily unavailable/);
+    assert.doesNotMatch(error.message,/Missing data field/);
+    return true;
+  });
 });
 
 test('model discovery uses Bearer by default and respects connection auth, pagination and explicit gateway prefix', async t => {

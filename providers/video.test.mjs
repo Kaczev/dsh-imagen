@@ -226,6 +226,12 @@ test('mode video maps text, references and pinned media separately, without send
   assert.equal(f.requests[14].headers,undefined);
 });
 
+test('mode upload identifies a wrong gateway without leaking the response or submitting video',async t=>{
+  const f=setup(t,[new Response('404 page not found: private-token',{status:404})]);
+  await assert.rejects(f.run({prompt:'x',first_frame:image},{},modes),e=>/HTTP 404/.test(e.message)&&!e.message.includes('private-token'));
+  assert.deepEqual(f.requests.map(r=>r.url),[s.url+'/api/v1/uploads']);
+});
+
 test('mode upload is automatic and rejects unsafe URLs, conflicting modes and HTTP 202 failures without replay',async t=>{
   const f=setup(t,[{url:'http://unsafe.invalid/'},new Response(null,{status:307}),Response.json({task_id:'bad',status:'failed'},{status:202})]);
   const model={...modes};

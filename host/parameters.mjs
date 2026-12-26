@@ -74,11 +74,16 @@ export function prepareMedia(s,args,fields) {
   if (!c.outputTypes.includes(type)) throw Error('Unsupported output type.');
   const defaults=mediaDefaults(s);
   if (type!=='image') delete defaults.format;
-  if (s.legacy && (type==='gif'||args.images?.length)) delete defaults.resolution;
+  if (s.legacy && args.images?.length) delete defaults.resolution;
   if (type==='gif' || type==='svg') delete defaults.count;
   if (args.first_frame || args.last_frame || args.task==='upscale' || args.images?.length || /^\d+x\d+$/.test(args.resolution??defaults.resolution)) delete defaults.aspect_ratio;
   if (s.protocol==='gemini' && (args.mask || args.task==='upscale' && defaults.resolution==='1K')) delete defaults.resolution;
-  if (type==='gif') delete defaults.background;
+  if (type==='gif') {
+    // A default ratio would turn even an explicit auto size into fixed pixels.
+    delete defaults.aspect_ratio;
+    if (!args.aspect_ratio) delete defaults.resolution;
+    delete defaults.background;
+  }
   if (args.aspect_ratio && defaults.resolution==='auto') delete defaults.resolution;
   if (args.task==='upscale' || args.task==='layers' || type==='svg') {
     delete defaults.background;

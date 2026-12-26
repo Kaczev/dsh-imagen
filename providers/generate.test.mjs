@@ -250,7 +250,7 @@ test('OpenAI discovery, generation and multipart edits round-trip through HTTP',
 test('bad responses distinguish missing, malformed, empty and unusable data without leaking credentials', async t => {
   const key = 'private-test-key';
   const replies = [
-    [Response.json({error:{code:'bad_size',message:`Size not supported ${key} Bearer abc123 https://example.com/?token=xyz`}}), /bad_size: Size not supported.*Missing data/],
+    [Response.json({error:{code:'bad_size',message:`Size not supported ${key} Bearer abc123 https://example.com/?token=xyz`}}), /bad_size: Size not supported/],
     [Response.json({data:{}}), /Expected data to be an array/],
     [Response.json({data:[]}), /Requested 1, received 0/],
     [Response.json({data:[null]}), /no usable images.*Output 1/],

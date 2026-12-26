@@ -13,7 +13,7 @@ export async function readBoundedBytes(chunks, limit, signal, label = 'GIF data'
   let size = 0;
   for await (const chunk of chunks) {
     signal?.throwIfAborted();
-    if (chunk.byteLength > limit - size) throw Error(`${label} exceeds the byte limit.`);
+    if (chunk.byteLength > limit - size) throw Object.assign(Error(`${label} exceeds the byte limit.`), {code:'ERR_BYTE_LIMIT'});
     if (!chunk.byteLength) continue;
     parts.push(chunk);
     size += chunk.byteLength;

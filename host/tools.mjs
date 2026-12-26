@@ -7,7 +7,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { renderSkillContent } from '@deepseek-ai/dsh-skill';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
-import { sampleAnimation } from './animation.mjs';
+import { readBoundedBytes, sampleAnimation } from './animation.mjs';
 import { sampleVideo } from './media.mjs';
 import { mediaParameters, prepareMedia, resolveMediaInputs } from './parameters.mjs';
 import { resolveFileInputs } from './inputs.mjs';
@@ -184,43 +184,57 @@ function imageMediaType(data) {
 }
 
 async function inputs(ctx, agent, values, store, signal) {
-  const {resolve} = await imageReferences(agent.session, store.list(sessionId(agent)));
+  const {resolve, isOriginal} = await imageReferences(agent.session, store.list(sessionId(agent)));
   signal.throwIfAborted();
-  const paths = [];
+  const pending = [];
   const images = values.map((value, index) => {
     const ref = resolve(value);
-    if (ref) return ref;
+    if (ref) {
+      if (!isOriginal(ref)) return ref;
+      pending.push({value, index, file:ref});
+      return;
+    }
     if (!value.trim() || /^[a-z][a-z\d+.-]*:\/\//i.test(value) || (process.platform === 'win32' && /^[/\\]{2}/.test(value))) {
       throw Error('Expected a local image path, attachment ID or unique SHA-256 prefix.');
     }
-    paths.push({value, index});
+    pending.push({value, index});
   });
-  if (!paths.length) return images;
+  if (!pending.length) return images;
 
   const fs = ctx.get('fs');
-  if (!fs?.readBytes) throw Error('Local image paths require a filesystem service.');
   const attachments = ctx.attachments;
   const {maxImageBytes, maxMessageImageBytes, maxImagesPerMessage} = attachments.imageLimits;
-  if (paths.length > maxImagesPerMessage) throw Error(`Too many local reference images (limit: ${maxImagesPerMessage}).`);
+  if (pending.length > maxImagesPerMessage) throw Error(`Too many local reference images (limit: ${maxImagesPerMessage}).`);
   const cwd = ctx.get('workingDirectory')?.get(agent.session) ?? agent.session.header?.cwd;
   const files = [];
   let remaining = maxMessageImageBytes;
-  for (const {value} of paths) {
+  for (const {value, file} of pending) {
     signal.throwIfAborted();
-    if (!cwd && !isAbsolute(value)) throw Error('Relative image paths require a conversation working directory.');
-    const target = await fs.resolve(value, {cwd, signal});
-    const info = await fs.stat(target, signal);
-    if (!info) throw Error(`Reference image not found: ${value}`);
-    if (info.type !== 'file') throw Error(`Reference image is not a regular file: ${value}`);
-    const data = await fs.readBytes(target, signal, Math.min(maxImageBytes, remaining));
+    const limit = Math.min(maxImageBytes, remaining);
+    let data, name;
+    if (file) {
+      if (file.bytes > limit) throw Error('Reference image exceeds the byte limit.');
+      data = await readBoundedBytes(attachments.readFileStream(file,signal),file.bytes,signal,'Reference image');
+      if (data.length !== file.bytes) throw Error('Incomplete reference image attachment.');
+      name = file.name;
+    } else {
+      if (!fs?.readBytes) throw Error('Local image paths require a filesystem service.');
+      if (!cwd && !isAbsolute(value)) throw Error('Relative image paths require a conversation working directory.');
+      const target = await fs.resolve(value, {cwd, signal});
+      const info = await fs.stat(target, signal);
+      if (!info) throw Error(`Reference image not found: ${value}`);
+      if (info.type !== 'file') throw Error(`Reference image is not a regular file: ${value}`);
+      data = await fs.readBytes(target, signal, limit);
+      name = basename(target.displayPath);
+    }
     remaining -= data.byteLength;
     const mediaType = imageMediaType(data);
     if (!mediaType) throw Error(`Unsupported image format: ${value}. Expected PNG, JPEG, WebP or GIF.`);
-    files.push({data, mediaType, name:basename(target.displayPath)});
+    files.push({data, mediaType, name});
   }
   signal.throwIfAborted();
   const refs = await attachments.saveImages(files);
-  for (const [i, {index}] of paths.entries()) images[index] = refs[i];
+  for (const [i, {index}] of pending.entries()) images[index] = refs[i];
   return images;
 }
 

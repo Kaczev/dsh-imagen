@@ -8,10 +8,10 @@ const user = (id, ...images) => ({type:'user/message', data:{id, role:'user', co
 const text = value => ({type:'text',text:JSON.stringify(value)});
 const index = (events, options={}) => imageReferences({id:'s',readEvents:async()=>events,...options});
 
-test('resolve historical image blocks, ignore plain text and files, and disambiguate by the first differing digit', async()=>{
+test('resolve historical image blocks, ignore plain text and non-image files, and disambiguate by the first differing digit', async()=>{
   const {resolve,shorten}=await index([
     user('one',a,a),{type:'tool/result',data:{message:{content:[{type:'image',attachment:b,offloaded:true}]}}},
-    {type:'user/message',data:{content:[text(c),{type:'file',attachment:c}]}}, {type:'assistant/message',data:user('bad',c).data},
+    {type:'user/message',data:{content:[text(c),{type:'file',attachment:{...c,name:'notes.txt'}}]}}, {type:'assistant/message',data:user('bad',c).data},
   ]);
   assert.equal(shorten(a.attachmentId),'abcd1234ac');
   assert.throws(()=>resolve('abcd1234'),/abcd1234ac, abcd1234ab/);
@@ -19,6 +19,19 @@ test('resolve historical image blocks, ignore plain text and files, and disambig
   assert.deepEqual(resolve('abcd1234ab'),b);
   for(const value of ['facecafe','abcd123','sha256:bad','1'.repeat(65),'I1']) assert.throws(()=>resolve(value));
   assert.equal(resolve('./abcd1234'),undefined);
+});
+
+test('original file IDs share prefix collision checks and prefer identical admitted images',async()=>{
+  const file={attachmentId:b.attachmentId,name:'source.PNG',bytes:8};
+  const message=user('photo',a);
+  message.data.content.push({type:'file',attachment:file});
+  const refs=await index([message]);
+  assert.throws(()=>refs.resolve('abcd1234'),/Ambiguous/);
+  assert.equal(refs.resolve('sha256:abcd1234ab'),file);
+  assert.equal(refs.isOriginal(file),true);
+  const both=await index([message,user('image',b)]);
+  assert.equal(both.resolve('abcd1234ab'),b);
+  assert.equal(both.isOriginal(b),false);
 });
 
 test('only genuine old notices and reference messages bind legacy labels, including offloaded duplicates', async()=>{

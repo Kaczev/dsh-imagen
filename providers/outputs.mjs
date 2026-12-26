@@ -29,7 +29,9 @@ export async function readOutputs(response, path, {signal, apiKey, count, maxByt
   } catch (error) {
     signal?.throwIfAborted();
     const plain = !response.ok && response.headers.get('content-type')?.startsWith('text/plain') && !/^\s*[<{\[]/.test(text);
-    const reason = error instanceof SyntaxError ? 'Provider returned invalid JSON.' : 'Could not read the provider response within the byte limit.';
+    const reason = error instanceof SyntaxError ? 'Provider returned invalid JSON.'
+      : error?.code === 'ERR_BYTE_LIMIT' ? `Provider response exceeds the ${maxBytes} byte limit.`
+      : 'Provider response stream could not be read.';
     if (response.ok && ['grok-image','prediction-image','unified-image','custom-image'].includes(protocol)) {
       const detail = signal?.reason?.name === 'TimeoutError' ? 'Reading the image response timed out.' : reason;
       throw Object.assign(Error(`Image provider returned HTTP ${response.status}. ${detail}`), {unreadableResponse:true});
@@ -48,7 +50,7 @@ export async function readOutputs(response, path, {signal, apiKey, count, maxByt
   const items = Array.isArray(data) ? data : [];
   let shape = '';
   if (!Array.isArray(data)) {
-    shape = data === undefined ? 'Missing data field.' : 'Expected data to be an array.';
+    shape = data === undefined ? (payload?.error ? '' : 'Missing data field.') : 'Expected data to be an array.';
     // Some gateways omit the array wrapper for a single result.
     const single = data ?? payload;
     if (typeof single?.b64_json === 'string' || typeof data?.url === 'string') items.push(single);

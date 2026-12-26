@@ -1,6 +1,7 @@
 import {applyExtensions,normalizeVideoMapping} from './capabilities.mjs';
 import {auth} from './images.mjs';
 import {uploadPredictionMedia} from './image-protocols.mjs';
+import {providerIssue} from './outputs.mjs';
 import {readBoundedBytes} from '../host/animation.mjs';
 
 const roleRequest={model:'model',content:'content',duration:'duration',resolution:'resolution',aspect_ratio:'ratio',audio:'generate_audio',seed:'seed'};
@@ -137,17 +138,21 @@ async function publicUpload(s,data,type,signal) {
   const form=new FormData(), ext=type.split('/')[1].replace('mpeg','mp3').replace('quicktime','mov');
   form.append('file',new Blob([data],{type}),'media.'+ext);
   const bounded=AbortSignal.any([signal,AbortSignal.timeout(90000)]);
+  let reply,payload;
   try {
-    const reply=await fetch(target.href,{method:'POST',headers:auth(s.apiKey,s.auth),body:form,redirect:'error',credentials:'omit',signal:bounded});
-    if (!reply.ok) {
-      await reply.body?.cancel().catch(()=>{});
-      throw Error();
-    }
+    reply=await fetch(target.href,{method:'POST',headers:auth(s.apiKey,s.auth),body:form,redirect:'error',credentials:'omit',signal:bounded});
     const bytes=await readBoundedBytes(reply.body??[],64*1024,bounded,'Media upload response');
-    return mediaUrl(JSON.parse(bytes.toString('utf8')).url);
-  } catch {
+    payload=JSON.parse(bytes.toString('utf8'));
+  } catch (error) {
     signal.throwIfAborted();
-    throw Error('Public media upload failed or did not return an HTTPS URL.');
+    const code=error.cause?.code;
+    const reason=bounded.aborted?'timeout':reply?`HTTP ${reply.status}, unreadable JSON`:/^[A-Z_]{2,40}$/.test(code)?code:'network error or redirect';
+    throw Error(`Public media upload failed: ${reason}.`);
+  }
+  const url=payload?.url??payload?.data?.url;
+  if (!reply.ok||!url) throw Error(`Public media upload failed: HTTP ${reply.status}${reply.ok?', missing URL':''}. ${providerIssue(payload,s.apiKey,true)}`.trim());
+  try { return mediaUrl(url); } catch {
+    throw Error(`Public media upload failed: ${/^http:\/\//i.test(url)?'HTTP instead of HTTPS':'invalid media URL'}.`);
   }
 }
 

@@ -147,6 +147,27 @@ test('media references use conversation files, bounded DSH filesystem reads and 
   assert.deepEqual(reads,[['voice.wav',MAX_VIDEO_BYTES-video.bytes]]);
 });
 
+test('video frame inputs admit an original PNG file digest independently of its preview',async t=>{
+  const file={attachmentId:'sha256:0974f959'+'a'.repeat(56),name:'imagen-1.png',bytes:8};
+  const preview={...ref,attachmentId:'sha256:'+'b'.repeat(64)};
+  const bytes=Buffer.from('89504e470d0a1a0a','hex');
+  const original={...ref,attachmentId:file.attachmentId};
+  let reads=0;
+  const attachments={imageLimits:{maxImageBytes:64,maxMessageImageBytes:128,maxImagesPerMessage:2},
+    readFileStream(value){assert.deepEqual(value,file);reads++;return [bytes];},
+    async saveImages(inputs){assert.deepEqual(inputs,[{data:bytes,name:file.name,mediaType:'image/png'}]);return [original];}};
+  const events=[{type:'tool/result',data:{message:{content:[{type:'file',attachment:file},{type:'image',attachment:preview}]}}}];
+  const f=fixture({attachments,session:{readEvents:async()=>events},provider:async(_,args)=>{
+    assert.deepEqual(args.first_frame,original);assert.deepEqual(args.last_frame,original);return [ref];
+  }});
+  t.after(()=>f.api.dispose());await f.api.ready;
+  f.selections.set('session',configured({id:'clip',...profileFor('','seedance')}));f.claim();f.load();
+  const args={first_frame:'0974f959',last_frame:'0974f959'};
+  assert.equal((await f.run(args).p).status,'completed');assert.equal(reads,1);
+  file.bytes=65;
+  await assert.rejects(f.run(args).p,/byte limit/);assert.equal(reads,1);
+});
+
 test('custom video profile controls schema, reference resolution and the real wire request',async t=>{
   const profile=profileFor('unknown','grok-video');
   Object.assign(profile.capabilities,{maxDuration:30,audio:false});
@@ -189,6 +210,22 @@ test('Grok image submission diagnostics reach both the tool reply and task looku
   assert.match(result.error,/HTTP 502.*upstream_error: Service temporarily unavailable.*submission status unknown/);
   assert.equal(f.api.getTask('session',result.task_id).error,result.error);
   assert.equal(fetch.mock.callCount(),1);
+});
+
+test('GIF requests use automatic size unless explicitly sized',async t=>{
+  const model='gpt-image-2.6-flare', bodies=[];
+  const s=configured({id:model,...profileFor(model),defaults:{resolution:1024,aspect_ratio:'1:1'}});
+  t.mock.method(globalThis,'fetch',async(url,init)=>{
+    bodies.push(JSON.parse(init.body));
+    return Response.json({error:{message:'mock'}} ,{status:400});
+  });
+  const f=fixture({definition:generationSkill,provider:(s,a,o)=>generate(s,a,o,{})});
+  t.after(()=>f.api.dispose());await f.api.ready;
+  f.selections.set('session',s);f.claim();f.load();
+  await f.run({type:'gif',count:1}).p;
+  await f.run({type:'gif',resolution:832}).p;
+  await f.run({type:'gif',resolution:'auto'}).p;
+  assert.deepEqual(bodies,['auto','832x832','auto'].map(size=>({model,prompt:'test',n:1,size,output_format:'gif'})));
 });
 
 test('image profile defaults, hidden picker overrides and recovered original all agree',async t=>{

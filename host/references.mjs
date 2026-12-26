@@ -32,6 +32,11 @@ export async function imageReferences(session, liveTasks = []) {
   const events = session.readEvents ? await session.readEvents()
     : session.deriveMessages().filter(m => m.role === 'user' || m.role === 'tool').map(data => ({ type: 'user/message', data }));
   const images = new Map(), messages = new Map(), labels = new Map();
+  const originals = new Map();
+  function addFile(file) {
+    if (fullId.test(file?.attachmentId) && Number.isSafeInteger(file.bytes) && file.bytes > 0 &&
+        typeof file.name === 'string' && /\.(?:png|jpe?g|gif|webp)$/i.test(file.name)) originals.set(file.attachmentId, file);
+  }
   const add = ref => {
     if (ref?.attachmentId && !images.has(ref.attachmentId)) images.set(ref.attachmentId, ref);
   };
@@ -40,6 +45,7 @@ export async function imageReferences(session, liveTasks = []) {
     if (!Array.isArray(message?.content)) continue;
     const refs = message.content.filter(block => block?.type === 'image' && block.attachment?.attachmentId).map(block => block.attachment);
     refs.forEach(add);
+    for (const block of message.content) if (block?.type === 'file') addFile(block.attachment);
     observeLegacy(message, refs, messages, labels);
   }
   // Forked image blocks are part of the inherited conversation. Task metadata
@@ -47,9 +53,15 @@ export async function imageReferences(session, liveTasks = []) {
   const own = session.isOwnSeq ? events.filter(event => session.isOwnSeq(event.seq)) : events.slice(session.inheritedEventCount ?? 0);
   for (const task of recoverTasks(own, session.id).values()) task.images.forEach(add);
   for (const task of liveTasks) {
-    if (task.session_id === session.id && task.status === 'completed') task.images?.forEach(add);
+    if (task.session_id === session.id && task.status === 'completed') {
+      task.images?.forEach(add);
+      task.media?.forEach(item => addFile(item.file));
+    }
   }
 
+  // A file and an admitted image can have identical bytes. Prefer the image
+  // when both stores contain the same digest; otherwise admit the file on use.
+  for (const file of originals.values()) add(file);
   const digests = [...images.keys()].filter(id => fullId.test(id)).map(id => id.slice(7));
   function shorten(id) {
     if (!fullId.test(id)) return id;
@@ -76,5 +88,5 @@ export async function imageReferences(session, liveTasks = []) {
     if (matches.length > 1) throw Error(`Ambiguous image ${value}. Use one of: ${matches.map(shorten).join(', ')}.`);
     return images.get(matches[0]);
   }
-  return { resolve, shorten };
+  return { resolve, shorten, isOriginal: ref => originals.get(ref.attachmentId) === ref };
 }
