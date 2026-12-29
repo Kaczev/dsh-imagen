@@ -31,7 +31,7 @@ function fixture({background=false,vision=true,waitMs=1000,workflowHasActiveTrig
   let complete,fail;
   const s={id:'api',name:'image',supportsImages:true,resolutions:[1024],ratios:['1:1'],resolution:1024,background};
   function scope(registry) {
-    return { register(d,o) { registry.set(d.name,{d,o}); return () => registry.delete(d.name); } };
+    return { register(d) { registry.set(d.name,{d}); return () => registry.delete(d.name); } };
   }
   function agentContext(tools, skills) {
     return {tools:scope(tools), inject(deps, apply) {
@@ -299,7 +299,6 @@ test('resume restores image tools before the first tool snapshot for wake and us
     assert.deepEqual((await step()).messages,[]);
     for (const [name,entry] of first) {
       assert.equal(f.definitions.get(name),entry);
-      assert.ok(entry.o.when({agent:f.agent}));
     }
     f.api.dispose();
   }
@@ -590,11 +589,11 @@ test('node lookup unlocks in blank Custom, uses its server, and follows the work
   f.load();
   assert.equal(f.definitions.has('imagen_nodes'),false);
   f.load(undefined,'imagen-workflow');
-  const {d:lookup,o} = f.definitions.get('imagen_nodes');
+  const {d:lookup} = f.definitions.get('imagen_nodes');
   const args = {query:'SaveImage'};
   const exec = {agent:f.agent,signal:new AbortController().signal};
   assert.deepEqual(Object.keys(lookup.parameters.properties ?? lookup.parameters),['query']);
-  assert.equal(o.when({agent:{}}),false);
+  await assert.rejects(lookup.execute(args,{...exec,agent:{}}),/disabled/);
   assert.deepEqual(await lookup.execute(args,exec),result);
   assert.deepEqual(calls,[[f.s.url,args.query,exec.signal]]);
   assert.deepEqual(JSON.parse(lookup.output.render(args,result)[0].text),result);
@@ -638,6 +637,31 @@ test('workflow tool renders list and inspect results as lossless JSON text', asy
   f.api.dispose();
 });
 
+test('all four scoped tools use register(tool) and reject foreign agents and retired definitions', async t => {
+  const f = fixture({workflowActions:createWorkflowActions({}), nodeLookup:assert.fail, provider:assert.fail});
+  t.after(() => f.api.dispose());
+  await f.api.ready;
+  const register = t.mock.method(f.agent.ctx.tools, 'register');
+  Object.assign(f.s,{id:'comfy:example',kind:'comfy',name:'Example'});
+  f.claim(); f.load(); f.load(undefined,'imagen-workflow');
+  const inputs = {
+    imagen_task:{task_id:'t'}, imagen_generate:{prompt:'test'},
+    imagen_workflow:{action:'list'}, imagen_nodes:{query:'SaveImage'},
+  };
+  const tools = [...f.definitions.values()].map(({d}) => d);
+  assert.deepEqual(tools.map(d => d.name).sort(), Object.keys(inputs).sort());
+  const reject = async agent => {
+    for (const tool of tools) {
+      await assert.rejects(tool.execute(inputs[tool.name], {agent,signal:new AbortController().signal}), /disabled/);
+    }
+  };
+  await reject({...f.agent});
+  f.s.id = 'off'; f.claim();
+  assert.equal(f.definitions.size, 0);
+  await reject(f.agent);
+  for (const call of register.mock.calls) assert.equal(call.arguments.length, 1, call.arguments[0].name);
+});
+
 test('session selection gates the skill and both tools through startup, re-enable and disposal', async () => {
   const f = fixture();
   assert.ok(f.registeredSkills.has('imagen'));
@@ -665,8 +689,7 @@ test('session selection gates the skill and both tools through startup, re-enabl
   f.api.refreshSelections(f.agent.id);
   assert.equal(f.registeredSkills.size, 1);
   assert.equal(f.definitions.size, 2);
-  for (const {d,o} of stale) {
-    assert.equal(o.when({agent:f.agent}), false);
+  for (const {d} of stale) {
     const args = d.name==='imagen_task' ? {task_id:'stale'} : {prompt:'stale'};
     await assert.rejects(d.execute(args, {agent:f.agent}), /disabled/);
   }

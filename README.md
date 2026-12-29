@@ -80,6 +80,8 @@ Imagen 要求 DeepSeek Harness `>=0.3.0-rc.4`。在 DSH 插件管理器里用包
 
 ## 开发
 
+从 1.7.3 起，Imagen 通过当前 Agent 的 `tools.register(tool)` 注册生成、任务查询和 ComfyUI 工具，不再传入 DSH 忽略的 `when` 参数。每次执行仍会核对调用者和注册状态，其他 Agent 或已经失效的工具引用不能发起操作。
+
 - `npm run build`：重新生成 Web 客户端入口。
 - `npm test`：运行测试。
 

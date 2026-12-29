@@ -473,10 +473,9 @@ export function installTools(ctx,{getSelection,workflowHasActiveTrigger=()=>fals
     const registration = { off: [] };
     owners.set(agent, registration);
     const admitted = caller => caller === agent && owners.get(agent) === registration;
-    const when = ({agent: caller}) => admitted(caller);
     const scope = agent.ctx.tools;
     const activeTrigger = selection.kind === 'comfy' && workflowHasActiveTrigger(selection);
-    registration.off.push(scope.register(makeTaskTool(admitted), {when}));
+    registration.off.push(scope.register(makeTaskTool(admitted)));
     if (selection.noWorkflow && !selection.videoSelection) return;
     const {videoSelection,...image}=selection;
     const primary=selection.noWorkflow?videoSelection:image;
@@ -487,7 +486,7 @@ export function installTools(ctx,{getSelection,workflowHasActiveTrigger=()=>fals
       targets={image:{s:image,fields},video:{s:videoSelection,fields:videoFields}};
       schema=combinedFields(fields,videoFields,outputTypes(image));
     }
-    registration.off.push(scope.register(makeTool(primary,schema,admitted,targets), {when}));
+    registration.off.push(scope.register(makeTool(primary,schema,admitted,targets)));
   }
   function loaded(agent, registry) {
     const current = registry.get(agent);
@@ -537,7 +536,6 @@ export function installTools(ctx,{getSelection,workflowHasActiveTrigger=()=>fals
       graph:{type:'object', additionalProperties:true, description:'The complete ComfyUI API-format node graph.'},
       resolutions:{type:'array', items:{type:'integer'}, description:'Draft short-edge pixel presets. Defaults to [1024]. The first is the default; a single preset hides size controls.'},
     };
-    const when = ({agent:caller}) => admitted(caller);
     const disposers = [];
     const dispose = () => {
       for (const off of disposers) off();
@@ -556,7 +554,7 @@ export function installTools(ctx,{getSelection,workflowHasActiveTrigger=()=>fals
         if ((args.action === 'draft' || args.action === 'load' || args.action === 'save') && admitted(exec.agent)) refresh(agent, true);
         return result;
       },
-    }), {when}));
+    })));
     disposers.push(agent.ctx.tools.register(defineTool({
       name:'imagen_nodes',
       description:'Search the selected ComfyUI server for installed nodes. Use an exact class name to see its inputs, ordered outputs, and dropdown options. Append part of a dropdown value to narrow a long list.',
@@ -574,7 +572,7 @@ export function installTools(ctx,{getSelection,workflowHasActiveTrigger=()=>fals
         assertCurrent();
         return result;
       },
-    }), {when}));
+    })));
     workflowTools.set(agent, dispose);
   }
   function registerSkill(agent, definition) {
